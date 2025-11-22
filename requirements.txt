@@ -1,0 +1,13 @@
+gym
+matplotlib
+pybullet
+stable-baselines3
+h5py
+shimmy
+torch 
+torchvision
+torchaudio
+numpy 
+tqdm
+tensorboard
+PyMahjongGB
