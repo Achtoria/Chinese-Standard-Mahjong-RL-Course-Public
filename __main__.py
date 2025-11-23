@@ -1,8 +1,8 @@
 # Agent part
-from a2c_ppo_acktr.feature import FeatureAgent
+from src.feature import FeatureAgent
 
 # Model part
-from a2c_ppo_acktr.model import ResnetBase
+from src.model import ResnetBase
 
 # Botzone interaction
 import numpy as np

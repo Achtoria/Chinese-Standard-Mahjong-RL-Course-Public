@@ -1,7 +1,7 @@
 import gym
 from gym.spaces import Dict, Discrete, Box
-from a2c_ppo_acktr.agent import MahjongGBAgent
-from a2c_ppo_acktr.feature import FeatureAgent
+from src.agent import MahjongGBAgent
+from src.feature import FeatureAgent
 import numpy as np
 import copy
 

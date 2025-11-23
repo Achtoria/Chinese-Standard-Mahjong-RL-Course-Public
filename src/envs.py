@@ -8,27 +8,22 @@ from gym.wrappers.clip_action import ClipAction
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import (DummyVecEnv, SubprocVecEnv,
                                               VecEnvWrapper)
-from a2c_ppo_acktr.env import MahjongGBEnv
+from src.env import MahjongGBEnv
 from stable_baselines3.common.vec_env.vec_normalize import \
     VecNormalize as VecNormalize_
 
 
-def make_env(env_id, seed, rank, log_dir, allow_early_resets):
+def make_env(seed, rank):
     def _thunk():
         return MahjongGBEnv()
     return _thunk
 
 
-def make_vec_envs(env_name,
-                  seed,
+def make_vec_envs(seed,
                   num_processes,
-                  gamma,
-                  log_dir,
-                  device,
-                  allow_early_resets,
                   num_frame_stack=None):
     envs = [
-        make_env(env_name, seed, i, log_dir, allow_early_resets)
+        make_env(seed, i)
         for i in range(num_processes)
     ]
 
@@ -37,7 +32,6 @@ def make_vec_envs(env_name,
     else:
         envs = DummyVecEnv(envs)
 
-    
     return envs
 
 # Checks whether done was caused my timit limits or not

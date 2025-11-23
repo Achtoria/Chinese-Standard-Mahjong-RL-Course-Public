@@ -18,10 +18,15 @@ class PPO():
                  max_grad_norm=None,
                  use_clipped_value_loss=True, 
                  warmup_steps=1e4, 
-                 kl_coef=0.1):
+                 kl_coef=0.1, 
+                 device_ids=None):
 
         self.actor_critic = actor_critic
         self.expert = expert
+        self.device_ids = device_ids
+        if self.device_ids is not None:
+            self.actor_critic = torch.nn.DataParallel(self.actor_critic, device_ids=self.device_ids)
+            self.expert = torch.nn.DataParallel(self.expert, device_ids=self.device_ids)
 
         self.clip_param = clip_param
         self.ppo_epoch = ppo_epoch

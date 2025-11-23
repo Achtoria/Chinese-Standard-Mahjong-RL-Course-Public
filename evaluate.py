@@ -12,13 +12,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
 
-from a2c_ppo_acktr import algo, utils
-from a2c_ppo_acktr.arguments import get_args
-from a2c_ppo_acktr.envs import make_vec_envs
-from a2c_ppo_acktr.model import Policy
-from a2c_ppo_acktr.storage import RolloutStorage
-from a2c_ppo_acktr.env import MahjongGBEnv
-from a2c_ppo_acktr.feature import FeatureAgent
+from src import algo, utils
+from src.arguments import get_args
+from src.envs import make_vec_envs
+from src.model import Policy
+from src.storage import RolloutStorage
+from src.env import MahjongGBEnv
+from src.feature import FeatureAgent
 
 from torch.utils.tensorboard import SummaryWriter
 

@@ -3,9 +3,9 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from a2c_ppo_acktr.distributions import Bernoulli, DiagGaussian
+from src.distributions import Bernoulli, DiagGaussian
 from torch.distributions import Categorical
-from a2c_ppo_acktr.utils import init
+from src.utils import init
 
 
 class Flatten(nn.Module):
@@ -234,7 +234,7 @@ class ResBlock(nn.Module):
         self.conv2 = nn.Conv2d(out_channel, out_channel, kernel_size = 3, padding = 1)
         self.ln1 = nn.LayerNorm((out_channel, H, W))
         self.ln2 = nn.LayerNorm((out_channel, H, W))
-        # 2. if in_channel != out_channel or stride != 1, deifine 1x1 convolution layer to change the channel or size. 
+        # 2. if in_channel != out_channel or stride != 1, define 1x1 convolution layer to change the channel or size. 
         if in_channel != out_channel or stride != 1 : 
             self.conv3 = nn.Conv2d(in_channel, out_channel, kernel_size = 3, padding = 1, stride = stride)
         else : 

@@ -12,24 +12,25 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
 
-from a2c_ppo_acktr import algo, utils
-from a2c_ppo_acktr.arguments import get_args
-from a2c_ppo_acktr.envs import make_vec_envs
-from a2c_ppo_acktr.model import Policy
-from a2c_ppo_acktr.storage import RolloutStorage
-from a2c_ppo_acktr.env import MahjongGBEnv
-from a2c_ppo_acktr.feature import FeatureAgent
+from src import algo, utils
+from src.arguments import get_args
+from src.envs import make_vec_envs
+from src.model import Policy
+from src.storage import RolloutStorage
+from src.env import MahjongGBEnv
+from src.feature import FeatureAgent
 
-from torch.utils.tensorboard import SummaryWriter
+import wandb
 
 agent_names = ['player_%d' % i for i in range(1, 5)]
 
 def multi2single (obs, id, device) : 
-    # print(obs["action_mask"][:, :, -1].sum(axis = 1))
-    observation = [obs["observation"][i][id[i]] for i in range(id.shape[0])]
-    action_mask = [obs["action_mask"][i][id[i]] for i in range(id.shape[0])]
-    observation = torch.tensor(np.array(observation), dtype = torch.float).to(device)
-    action_mask = torch.tensor(np.array(action_mask), dtype = torch.float).to(device)
+    observation = torch.tensor(
+        np.array([obs["observation"][i][id[i]] for i in range(id.shape[0])]), 
+    dtype = torch.float).to(device)
+    action_mask = torch.tensor(
+        np.array([obs["action_mask"][i][id[i]] for i in range(id.shape[0])]), 
+        dtype = torch.float).to(device)
     return observation, action_mask
 
 def main():
@@ -42,22 +43,10 @@ def main():
         torch.backends.cudnn.benchmark = False
         torch.backends.cudnn.deterministic = True
 
-    log_dir = os.path.expanduser(args.log_dir)
-    start_time = datetime.now()
-    start_time = time.strftime("%Y-%m-%d-%H-%M-%S")
-    log_dir = os.path.join(log_dir, start_time)
-    eval_log_dir = log_dir + "_eval"
-    '''
-    os.makedirs(eval_log_dir, exist_ok = True)
-    '''
-    utils.cleanup_log_dir(log_dir)
-    utils.cleanup_log_dir(eval_log_dir)
-
     torch.set_num_threads(1)
-    device = torch.device("cuda:0" if args.cuda else "cpu")
+    device = torch.device(args.device)
 
-    envs = make_vec_envs(args.env_name, args.seed, args.num_processes,
-                         args.gamma, args.log_dir, device, False)
+    envs = make_vec_envs(args.seed, args.num_processes, False)
 
     actor_critic = Policy(
         envs.observation_space["observation"].shape[1:],
@@ -75,7 +64,6 @@ def main():
     expert.train(False)
     for param in expert.parameters() : 
         param.requires_grad = False
-
     
     agent = algo.PPO(
         actor_critic,
@@ -96,6 +84,7 @@ def main():
 
     id = np.random.choice(4, args.num_processes)
     obs = envs.reset()
+    print(obs["observation"].shape)
     obs_train, action_mask_train = [], []
     for j in range(4) : 
         id = np.ones(args.num_processes, dtype=np.int32) * j
@@ -109,13 +98,20 @@ def main():
     rollouts.to(device)
 
     episode_rewards = deque(maxlen=30)
+    start_time = datetime.now()
+    start_time = time.strftime("%Y-%m-%d-%H-%M-%S")
     save_path = os.path.join(args.save_dir, args.algo)
     save_path = os.path.join(save_path, start_time)
     try:
         os.makedirs(save_path)
     except OSError:
         pass
-    writer = SummaryWriter(log_dir = save_path)    
+    wandb.init(
+        project="Chinese-Standard-Mahjong",
+        name=start_time,
+        dir=save_path,
+        config=vars(args)
+    )    
 
     start = time.time()
     num_updates = int(
@@ -198,12 +194,17 @@ def main():
                   f"Last {len(episode_rewards)} training episodes: mean/median reward {np.mean(episode_rewards):.1f}/{np.median(episode_rewards):.1f}, "
                   f"min/max reward {np.min(episode_rewards):.1f}/{np.max(episode_rewards):.1f}\n" 
                   f"dist_entropy : {dist_entropy}, value_loss : {value_loss}, action_loss : {action_loss}, kl_loss : {kl_loss}")
-            writer.add_scalars('Final Reward', {'Average Reward' : np.mean(episode_rewards), 
-                                                'Median Reward' : np.median(episode_rewards)}, total_num_steps)
-            writer.add_scalars('Loss', {'Policy Loss' : action_loss, 
-                                        'Value Loss' : value_loss, 
-                                        'dist_entropy' : dist_entropy, 
-                                        'kl_loss' : kl_loss}, total_num_steps)
+            wandb.log({
+                'Final Reward/Average Reward': np.mean(episode_rewards),
+                'Final Reward/Median Reward': np.median(episode_rewards),
+                'Loss/Policy Loss': action_loss,
+                'Loss/Value Loss': value_loss,
+                'Loss/dist_entropy': dist_entropy,
+                'Loss/kl_loss': kl_loss,
+                'Training/FPS': int(total_num_steps / (end - start)),
+                'Training/Updates': iteration,
+                'Training/Total Timesteps': total_num_steps
+            }, step=total_num_steps)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-from a2c_ppo_acktr.agent import MahjongGBAgent
+from src.agent import MahjongGBAgent
 from collections import defaultdict
 from gym.spaces import Dict, Discrete, Box
 import numpy as np

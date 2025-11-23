@@ -12,19 +12,19 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
 
-from a2c_ppo_acktr import algo, utils
-from a2c_ppo_acktr.arguments import get_args
-from a2c_ppo_acktr.envs import make_vec_envs
-from a2c_ppo_acktr.model import Policy
-from a2c_ppo_acktr.storage import RolloutStorage
-from a2c_ppo_acktr.env import MahjongGBEnv
-from a2c_ppo_acktr.feature import FeatureAgent
+from src import algo, utils
+from src.arguments import get_args
+from src.envs import make_vec_envs
+from src.model import Policy
+from src.storage import RolloutStorage
+from src.env import MahjongGBEnv
+from src.feature import FeatureAgent
 
 from torch.utils.tensorboard import SummaryWriter
 
 agent_names = ['player_%d' % i for i in range(1, 5)]
 
-def multi2single (obs, id, device) : 
+def multi2single(obs, id, device) : 
     # print(obs["action_mask"][:, :, -1].sum(axis = 1))
     observation = [obs["observation"][i][id[i]] for i in range(id.shape[0])]
     action_mask = [obs["action_mask"][i][id[i]] for i in range(id.shape[0])]
@@ -54,7 +54,7 @@ def main():
     utils.cleanup_log_dir(eval_log_dir)
 
     torch.set_num_threads(1)
-    device = torch.device("cuda:0" if args.cuda else "cpu")
+    device = torch.device(args.device)
 
     envs = make_vec_envs(args.env_name, args.seed, args.num_processes,
                          args.gamma, args.log_dir, device, False)

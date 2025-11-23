@@ -9,5 +9,5 @@ torchvision
 torchaudio
 numpy 
 tqdm
-tensorboard
 PyMahjongGB
+wandb

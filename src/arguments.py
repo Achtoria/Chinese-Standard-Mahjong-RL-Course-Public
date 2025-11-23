@@ -6,23 +6,7 @@ import torch
 def get_args():
     parser = argparse.ArgumentParser(description='RL')
     parser.add_argument(
-        '--algo', default='ppo', help='algorithm to use: a2c | ppo | acktr')
-    parser.add_argument(
-        '--gail',
-        action='store_true',
-        default=False,
-        help='do imitation learning with gail')
-    parser.add_argument(
-        '--gail-experts-dir',
-        default='./gail_experts',
-        help='directory that contains expert demonstrations for gail')
-    parser.add_argument(
-        '--gail-batch-size',
-        type=int,
-        default=128,
-        help='gail batch size (default: 128)')
-    parser.add_argument(
-        '--gail-epoch', type=int, default=5, help='gail epochs (default: 5)')
+        '--algo', default='ppo', help='algorithm to use: ppo')
     parser.add_argument(
         '--lr', type=float, default=1e-4, help='learning rate (default: 1e-4)')
     parser.add_argument(
@@ -122,18 +106,18 @@ def get_args():
         default='Chinese-Standard-Mahjong',
         help='environment to train on (default: Chinese-Standard-Mahjong)')
     parser.add_argument(
-        '--log-dir',
-        default='./results/',
-        help='directory to save agent logs (default: /results)')
-    parser.add_argument(
         '--save-dir',
-        default='./trained_models/',
-        help='directory to save agent logs (default: ./trained_models/)')
+        default='./results/',
+        help='directory to save agent logs (default: ./results/)')
     parser.add_argument(
         '--no-cuda',
         action='store_true',
         default=False,
         help='disables CUDA training')
+    parser.add_argument(
+        '--device',
+        default='cuda:0',
+        help='device to use for training (default: cuda:0)')
     parser.add_argument(
         '--use-proper-time-limits',
         action='store_true',
@@ -156,9 +140,9 @@ def get_args():
 
     args.cuda = not args.no_cuda and torch.cuda.is_available()
 
-    assert args.algo in ['a2c', 'ppo', 'acktr']
+    assert args.algo in ['ppo']
     if args.recurrent_policy:
-        assert args.algo in ['a2c', 'ppo'], \
-            'Recurrent policy is not implemented for ACKTR'
+        assert args.algo in ['ppo'], \
+            'Recurrent policy is not implemented for PPO'
 
     return args
