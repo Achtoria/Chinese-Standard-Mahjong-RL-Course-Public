@@ -22,11 +22,14 @@ class MahjongGBEnv(gym.Env):
     
     agent_names = ['player_%d' % i for i in range(1, 5)]
     
-    def __init__(self):
+    def __init__(self, seed = None):
         self.agentclz = FeatureAgent
         assert issubclass(self.agentclz, MahjongGBAgent), "ageng_clz must be a subclass of MahjongGBAgent!"
         self.duplicate = True
-        self.variety = -1
+        # Init random seed
+        if seed is not None:
+            random.seed(seed)
+        self.variety = -1 if seed is None else seed
         self.r = random.Random()
         self.observation_space = Dict({
             'observation': Box(0, 1, (4, self.agentclz.OBS_SIZE, 4, 9)), 
@@ -47,8 +50,9 @@ class MahjongGBEnv(gym.Env):
         self.reward = None
         self.done = False
         # Init random seed
-        if self.variety > 0:
-            random.seed(self.r.randint(0, self.variety - 1))
+        if self.variety > 0: 
+            self.variety = random.randint(0, self.variety - 1)
+            random.seed(self.variety)
         # Init prevalent wind
         self.prevalentWind = random.randint(0, 3) if prevalentWind < 0 else prevalentWind
         for agent in self.agents:

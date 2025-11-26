@@ -124,11 +124,6 @@ def get_args():
         default=False,
         help='compute returns taking into account time limits')
     parser.add_argument(
-        '--recurrent-policy',
-        action='store_true',
-        default=False,
-        help='use a recurrent policy')
-    parser.add_argument(
         '--use-linear-lr-decay',
         action='store_true',
         default=False,
@@ -141,8 +136,5 @@ def get_args():
     args.cuda = not args.no_cuda and torch.cuda.is_available()
 
     assert args.algo in ['ppo']
-    if args.recurrent_policy:
-        assert args.algo in ['ppo'], \
-            'Recurrent policy is not implemented for PPO'
 
     return args

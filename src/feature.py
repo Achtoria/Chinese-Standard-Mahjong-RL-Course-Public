@@ -468,7 +468,6 @@ class FeatureAgent1(MahjongGBAgent):
         
 
 class FeatureAgent(MahjongGBAgent):
-    
     OBS_SIZE = 174
     ACT_SIZE = 236
 

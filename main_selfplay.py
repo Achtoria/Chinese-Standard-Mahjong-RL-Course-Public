@@ -46,16 +46,16 @@ def main():
     torch.set_num_threads(1)
     device = torch.device(args.device)
 
-    envs = make_vec_envs(args.seed, args.num_processes, False)
+    envs = make_vec_envs(args.seed, args.num_processes)
 
     actor_critic = Policy(
         envs.observation_space["observation"].shape[1:],
         envs.action_space,
-        base_kwargs={'recurrent': args.recurrent_policy})
+    )
     expert = Policy(
         envs.observation_space["observation"].shape[1:],
         envs.action_space, 
-        base_kwargs={'recurrent': args.recurrent_policy})
+    )
     state_dict = torch.load(args.ckpt_start_path)
     actor_critic.base.load_state_dict(state_dict['model_state_dict'])
     expert.base.load_state_dict(state_dict['model_state_dict'])
@@ -78,17 +78,17 @@ def main():
         max_grad_norm=args.max_grad_norm
     )
 
-    rollouts = RolloutStorage(args.num_steps, args.num_processes * 4,
-                              envs.observation_space["observation"].shape[1:], envs.action_space,
-                              actor_critic.recurrent_hidden_state_size)
+    rollouts = RolloutStorage(
+        args.num_steps, args.num_processes * 4,
+        envs.observation_space["observation"].shape[1:], envs.action_space
+    )
 
     id = np.random.choice(4, args.num_processes)
     obs = envs.reset()
     print(obs["observation"].shape)
     obs_train, action_mask_train = [], []
     for j in range(4) : 
-        id = np.ones(args.num_processes, dtype=np.int32) * j
-        _obs_train, _action_mask_train = multi2single(obs, id, device)
+        _obs_train, _action_mask_train = multi2single(obs, j, device)
         obs_train.append(_obs_train)
         action_mask_train.append(_action_mask_train)
     obs_train = torch.cat(obs_train, dim = 0)
@@ -114,31 +114,27 @@ def main():
     )    
 
     start = time.time()
-    num_updates = int(
-        args.num_env_steps) // args.num_steps // 4 // args.num_processes
+    num_updates = int(args.num_env_steps) // args.num_steps // args.num_processes
     for iteration in range(num_updates):
 
         if args.use_linear_lr_decay:
             # decrease learning rate linearly
             utils.update_linear_schedule(
                 agent.optimizer, iteration, num_updates,
-                agent.optimizer.lr if args.algo == "acktr" else args.lr)
+                agent.optimizer.lr if args.algo == "acktr" else args.lr
+            )
 
         for step in range(args.num_steps):
             # Sample actions
             action_dict = [{} for _ in range(args.num_processes)]
             with torch.no_grad():
-                value, action, action_log_prob, recurrent_hidden_states = actor_critic.act(
-                    rollouts.obs[step], rollouts.recurrent_hidden_states[step],
-                    rollouts.masks[step], action_mask=rollouts.action_masks[step])
+                value, action, action_log_prob = actor_critic.act(
+                    rollouts.obs[step], action_mask=rollouts.action_masks[step]
+                )
                 for i in range(args.num_processes) : 
                     for j in range(4) : 
                         action_dict[i][agent_names[j]] = int(action[j * args.num_processes + i].item())
 
-            # print(id)
-            # print(action_dict)
-            # print(obs["action_mask"][:, :, -1])
-            # Obser reward and next obs
             obs, reward, done, infos = envs.step(action_dict)
 
             for i, done_ in enumerate(done) : 
@@ -148,10 +144,11 @@ def main():
 
             # If done then clean the history of observations.
             masks = torch.FloatTensor(
-                [[0.0] if done_ else [1.0] for done_ in done]).repeat(4, 1)
+                [[0.0] if done_ else [1.0] for done_ in done]
+            ).repeat(4, 1)
             bad_masks = torch.FloatTensor(
-                [[0.0] if 'bad_transition' in info.keys() else [1.0]
-                 for info in infos]).repeat(4, 1)
+                [[0.0] if 'bad_transition' in info.keys() else [1.0] for info in infos]
+            ).repeat(4, 1)
 
             obs_train, action_mask_train = [], []
             for j in range(4) : 
@@ -165,18 +162,21 @@ def main():
             action = action.unsqueeze(-1)
             action_log_prob = action_log_prob.unsqueeze(-1)
             reward_train = reward_train.unsqueeze(-1)
-            rollouts.insert(obs_train, recurrent_hidden_states, action, action_mask_train,
+            rollouts.insert(obs_train, action, action_mask_train,
                             action_log_prob, value, reward_train, masks, bad_masks)
 
         with torch.no_grad():
             next_value = actor_critic.get_value(
-                rollouts.obs[-1], rollouts.recurrent_hidden_states[-1],
-                rollouts.masks[-1], action_mask=rollouts.action_masks[-1]).detach()
+                rollouts.obs[-1], action_mask=rollouts.action_masks[-1]
+            ).detach()
 
-        rollouts.compute_returns(next_value, args.use_gae, args.gamma,
-                                args.gae_lambda, args.use_proper_time_limits)
+        rollouts.compute_returns(
+            next_value, args.use_gae, args.gamma, args.gae_lambda, args.use_proper_time_limits
+        )
 
-        value_loss, action_loss, dist_entropy, kl_loss = agent.update(rollouts)
+        value_loss, action_loss, dist_entropy, kl_loss = agent.update(
+            rollouts
+        )
 
         rollouts.after_update()
 
