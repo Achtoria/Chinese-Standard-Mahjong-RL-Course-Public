@@ -22,7 +22,6 @@ class PPO():
         kl_coef=0.1, 
         device_ids=None
     ):
-
         self.actor_critic = actor_critic
         self.expert = expert
         self.device_ids = device_ids

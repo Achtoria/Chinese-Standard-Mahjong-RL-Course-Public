@@ -1,37 +1,31 @@
-import copy
-import glob
 import os
 from datetime import datetime
 import time
 from collections import deque
 
-import gym
 import numpy as np
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
-import torch.optim as optim
+import wandb
 
 from src import algo, utils
 from src.arguments import get_args
 from src.envs import make_vec_envs
 from src.model import Policy
 from src.storage import RolloutStorage
-from src.env import MahjongGBEnv
-from src.feature import FeatureAgent
+from evaluator import Evaluator
 
-import wandb
 
-agent_names = ['player_%d' % i for i in range(1, 5)]
+def flatten_multiplayers(x): 
+    """
+    Flatten a tensor of shape (num_envs, num_players, *shape) into a tensor of shape (num_envs * num_players, *shape)
+    Args:
+        x: Tensor of shape (num_envs, num_players, *shape)
+    Returns:
+        Tensor of shape (num_envs * num_players, *shape)
+    """
+    num_envs, num_players, *shape = x.shape
+    return x.reshape(num_envs * num_players, *shape)
 
-def multi2single (obs, id, device) : 
-    observation = torch.tensor(
-        np.array([obs["observation"][i][id[i]] for i in range(id.shape[0])]), 
-    dtype = torch.float).to(device)
-    action_mask = torch.tensor(
-        np.array([obs["action_mask"][i][id[i]] for i in range(id.shape[0])]), 
-        dtype = torch.float).to(device)
-    return observation, action_mask
 
 def main():
     args = get_args()
@@ -86,18 +80,14 @@ def main():
     id = np.random.choice(4, args.num_processes)
     obs = envs.reset()
     print(obs["observation"].shape)
-    obs_train, action_mask_train = [], []
-    for j in range(4) : 
-        _obs_train, _action_mask_train = multi2single(obs, j, device)
-        obs_train.append(_obs_train)
-        action_mask_train.append(_action_mask_train)
-    obs_train = torch.cat(obs_train, dim = 0)
-    action_mask_train = torch.cat(action_mask_train, dim = 0)
+    # [num_envs, 4, *shape] -> [num_envs * 4, *shape]
+    obs_train = flatten_multiplayers(obs["observation"])
+    # [num_envs, 4, action_space.n] -> [num_envs * 4, action_space.n]
+    action_mask_train = flatten_multiplayers(obs["action_mask"])
     rollouts.obs[0].copy_(obs_train)
     rollouts.action_masks[0].copy_(action_mask_train)
     rollouts.to(device)
 
-    episode_rewards = deque(maxlen=30)
     start_time = datetime.now()
     start_time = time.strftime("%Y-%m-%d-%H-%M-%S")
     save_path = os.path.join(args.save_dir, args.algo)
@@ -114,9 +104,9 @@ def main():
     )    
 
     start = time.time()
-    num_updates = int(args.num_env_steps) // args.num_steps // args.num_processes
+    num_updates = int(args.num_env_steps) // args.num_steps // args.num_processes // 4
+    evaluator = Evaluator(actor_critic.base.state_dict(), expert.base.state_dict(), device)
     for iteration in range(num_updates):
-
         if args.use_linear_lr_decay:
             # decrease learning rate linearly
             utils.update_linear_schedule(
@@ -126,86 +116,76 @@ def main():
 
         for step in range(args.num_steps):
             # Sample actions
-            action_dict = [{} for _ in range(args.num_processes)]
             with torch.no_grad():
                 value, action, action_log_prob = actor_critic.act(
                     rollouts.obs[step], action_mask=rollouts.action_masks[step]
                 )
-                for i in range(args.num_processes) : 
-                    for j in range(4) : 
-                        action_dict[i][agent_names[j]] = int(action[j * args.num_processes + i].item())
+                action_per_envs = action.view(args.num_processes, 4).cpu().numpy() 
 
-            obs, reward, done, infos = envs.step(action_dict)
-
-            for i, done_ in enumerate(done) : 
-                if done_ : 
-                    print(step, reward[i], reward[i][agent_names[0]])
-                    episode_rewards.append(reward[i][agent_names[0]])
+            obs, reward, done, infos = envs.step(action_per_envs)
 
             # If done then clean the history of observations.
             masks = torch.FloatTensor(
                 [[0.0] if done_ else [1.0] for done_ in done]
-            ).repeat(4, 1)
+            ).repeat(4, 1) # [num_processes] -> [num_processes * 4]
             bad_masks = torch.FloatTensor(
                 [[0.0] if 'bad_transition' in info.keys() else [1.0] for info in infos]
-            ).repeat(4, 1)
+            ).repeat(4, 1) # [num_processes] -> [num_processes * 4]
 
-            obs_train, action_mask_train = [], []
-            for j in range(4) : 
-                id = np.ones(args.num_processes, dtype=np.int32) * j
-                _obs_train, _action_mask_train = multi2single(obs, id, device)
-                obs_train.append(_obs_train)
-                action_mask_train.append(_action_mask_train)
-            obs_train = torch.cat(obs_train, dim = 0)
-            action_mask_train = torch.cat(action_mask_train, dim = 0)
-            reward_train = torch.tensor([reward[i][agent_names[j]] for j in range(4) for i in range(args.num_processes)], dtype = torch.float).to(device)
-            action = action.unsqueeze(-1)
-            action_log_prob = action_log_prob.unsqueeze(-1)
-            reward_train = reward_train.unsqueeze(-1)
-            rollouts.insert(obs_train, action, action_mask_train,
-                            action_log_prob, value, reward_train, masks, bad_masks)
+            # [num_envs, 4, *shape] -> [num_envs * 4, *shape]
+            obs_train = flatten_multiplayers(obs["observation"]) 
+            # [num_envs, 4, action_space.n] -> [num_envs * 4, action_space.n]
+            action_mask_train = flatten_multiplayers(obs["action_mask"])
+            action = action.unsqueeze(-1) # [num_envs * 4, 1]
+            action_log_prob = action_log_prob.unsqueeze(-1) # [num_envs * 4, 1]
+            # [num_envs, 4] -> [num_envs * 4, 1]
+            reward_train = flatten_multiplayers(reward).unsqueeze(-1) 
+            rollouts.insert(
+                obs_train, action, action_mask_train,
+                action_log_prob, value, reward_train, masks, bad_masks
+            )
 
         with torch.no_grad():
             next_value = actor_critic.get_value(
                 rollouts.obs[-1], action_mask=rollouts.action_masks[-1]
             ).detach()
 
-        rollouts.compute_returns(
-            next_value, args.use_gae, args.gamma, args.gae_lambda, args.use_proper_time_limits
-        )
+        rollouts.compute_returns(next_value, args.use_gae, args.gamma, args.gae_lambda)
 
-        value_loss, action_loss, dist_entropy, kl_loss = agent.update(
-            rollouts
-        )
+        value_loss, action_loss, dist_entropy, kl_loss = agent.update(rollouts)
 
         rollouts.after_update()
 
-        # save for every interval-th episode or for the last epoch
-        if (iteration % args.save_interval == 0
-                or iteration == num_updates - 1) and args.save_dir != "":
-
-            torch.save(actor_critic.base.state_dict(), 
-                       os.path.join(save_path, args.env_name + str(iteration) + ".pt"))
-
-        if iteration % args.log_interval == 0 and len(episode_rewards) > 1:
-            total_num_steps = (iteration + 1) * args.num_processes * args.num_steps * 4
+        total_num_steps = (iteration + 1) * args.num_processes * args.num_steps * 4
+        log_dict = {
+            "Training/FPS": int(total_num_steps / (end - start)),
+            "Training/Updates": iteration,
+            "Training/Total Timesteps": total_num_steps,
+        }
+        # We need to modify the log function to log the evaluation
+        if iteration % (args.eval_interval // args.num_processes // args.num_steps // 4) == 0:
             end = time.time()
-            print(f"Updates {iteration}, num timesteps {total_num_steps}, FPS {int(total_num_steps / (end - start))} \n"
-                  f"Last {len(episode_rewards)} training episodes: mean/median reward {np.mean(episode_rewards):.1f}/{np.median(episode_rewards):.1f}, "
-                  f"min/max reward {np.min(episode_rewards):.1f}/{np.max(episode_rewards):.1f}\n" 
-                  f"dist_entropy : {dist_entropy}, value_loss : {value_loss}, action_loss : {action_loss}, kl_loss : {kl_loss}")
-            wandb.log({
-                'Final Reward/Average Reward': np.mean(episode_rewards),
-                'Final Reward/Median Reward': np.median(episode_rewards),
+            evaluator.fit_from_model(actor_critic, device)
+            average_success_rate, average_reward = evaluator.evaluate(args.eval_num_steps)
+
+            log_dict.update({
+                'Evaluation/Average Success Rate': average_success_rate,
+                'Evaluation/Average Reward': average_reward,
                 'Loss/Policy Loss': action_loss,
                 'Loss/Value Loss': value_loss,
                 'Loss/dist_entropy': dist_entropy,
                 'Loss/kl_loss': kl_loss,
-                'Training/FPS': int(total_num_steps / (end - start)),
-                'Training/Updates': iteration,
-                'Training/Total Timesteps': total_num_steps
-            }, step=total_num_steps)
+            })
 
+            # save the checkpoint after every evaluation 
+            if (iteration % (args.save_interval // args.num_processes // args.num_steps // 4) == 0 \
+                or iteration == num_updates - 1) and args.save_dir != "":
+                torch.save(actor_critic.base.state_dict(), 
+                        os.path.join(save_path, f"{args.env_name}_{iteration}_{average_success_rate:.2f}_{average_reward:.2f}.pt"))
+
+        wandb.log(log_dict, step=total_num_steps)
+
+    wandb.finish()
 
 if __name__ == "__main__":
     main()

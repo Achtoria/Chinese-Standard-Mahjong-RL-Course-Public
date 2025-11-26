@@ -184,8 +184,7 @@ def main():
                 rollouts.obs[-1], rollouts.recurrent_hidden_states[-1],
                 rollouts.masks[-1], action_mask=rollouts.action_masks[-1]).detach()
 
-        rollouts.compute_returns(next_value, args.use_gae, args.gamma,
-                                 args.gae_lambda, args.use_proper_time_limits)
+        rollouts.compute_returns(next_value, args.use_gae, args.gamma, args.gae_lambda)
 
         value_loss, action_loss, dist_entropy, kl_loss = agent.update(rollouts)
 

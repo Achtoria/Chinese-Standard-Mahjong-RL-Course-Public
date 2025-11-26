@@ -82,20 +82,20 @@ def get_args():
         default=0.05,
         help='ppo clip parameter (default: 0.05)')
     parser.add_argument(
-        '--log-interval',
-        type=int,
-        default=10,
-        help='log interval, one log per n updates (default: 10)')
-    parser.add_argument(
         '--save-interval',
         type=int,
-        default=500,
-        help='save interval, one save per n updates (default: 200)')
+        default=10000000,
+        help='save interval, one save per n total timesteps (default: 1000000)')
     parser.add_argument(
         '--eval-interval',
         type=int,
-        default=None,
-        help='eval interval, one eval per n updates (default: None)')
+        default=10000000,
+        help='eval interval, one eval per n total timesteps (default: 1000000)')
+    parser.add_argument(
+        '--eval-num-steps',
+        type=int,
+        default=2000000,
+        help='number of total timesteps to evaluate (default: 2000000)')
     parser.add_argument(
         '--num-env-steps',
         type=int,
@@ -118,11 +118,6 @@ def get_args():
         '--device',
         default='cuda:0',
         help='device to use for training (default: cuda:0)')
-    parser.add_argument(
-        '--use-proper-time-limits',
-        action='store_true',
-        default=False,
-        help='compute returns taking into account time limits')
     parser.add_argument(
         '--use-linear-lr-decay',
         action='store_true',
