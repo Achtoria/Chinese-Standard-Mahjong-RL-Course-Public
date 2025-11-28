@@ -24,9 +24,6 @@ class Policy(nn.Module):
         self.base = base(obs_shape[0], action_space.n, **base_kwargs)
         self.dist = lambda logits: Categorical(logits=logits)
 
-    def forward(self, inputs, action_mask=None):
-        raise NotImplementedError
-
     def act(self, inputs, deterministic=False, action_mask=None):
         value, actor_features = self.base(inputs, action_mask)
         dist = self.dist(actor_features)
@@ -43,15 +40,15 @@ class Policy(nn.Module):
         value, _ = self.base(inputs, action_mask)
         return value
 
-    def evaluate_actions(self, inputs, action, action_mask=None):
-        value, actor_features = self.base(inputs, action_mask)
-        dist = self.dist(actor_features)
+    def forward(self, inputs, action, action_mask=None):
+        value, actor_logits = self.base(inputs, action_mask)
+        dist = self.dist(actor_logits)
         if action.shape[-1] == 1 : 
             action = action.squeeze(-1)
         action_log_probs = dist.log_prob(action)
-        dist_entropy = dist.entropy().mean()
+        dist_entropy = dist.entropy()
 
-        return value, action_log_probs.unsqueeze(-1), dist, dist_entropy
+        return value, action_log_probs.unsqueeze(-1), actor_logits, dist_entropy
 
 
 class ResBlock(nn.Module):
@@ -109,6 +106,7 @@ class ResnetBase(nn.Module):
         self.train()
 
     def forward(self, inputs, action_mask):
+        inputs = inputs.float()
         x = self._convs(inputs)
 
         action_logits = self._logits(x)

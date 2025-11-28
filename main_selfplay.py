@@ -1,7 +1,6 @@
 import os
 from datetime import datetime
 import time
-from collections import deque
 
 import numpy as np
 import torch
@@ -19,13 +18,14 @@ def flatten_multiplayers(x):
     """
     Flatten a tensor of shape (num_envs, num_players, *shape) into a tensor of shape (num_envs * num_players, *shape)
     Args:
-        x: Tensor of shape (num_envs, num_players, *shape)
+        x: torch.Tensor or numpy.ndarray of shape (num_envs, num_players, *shape)
     Returns:
-        Tensor of shape (num_envs * num_players, *shape)
+        torch.Tensor of shape (num_envs * num_players, *shape)
     """
+    if isinstance(x, np.ndarray):
+        x = torch.from_numpy(x)
     num_envs, num_players, *shape = x.shape
-    return x.reshape(num_envs * num_players, *shape)
-
+    return x.view(num_envs * num_players, *shape)
 
 def main():
     args = get_args()
@@ -38,7 +38,12 @@ def main():
         torch.backends.cudnn.deterministic = True
 
     torch.set_num_threads(1)
-    device = torch.device(args.device)
+    sample_device = torch.device(args.sample_device)
+    train_device_ids = None 
+    if args.train_device_ids is not None:
+        train_device_ids = args.train_device_ids.split(',')
+        train_device_ids = [torch.device(f"cuda:{id}") for id in train_device_ids]
+        print(f"Training on devices: {train_device_ids}")
 
     envs = make_vec_envs(args.seed, args.num_processes)
 
@@ -50,11 +55,12 @@ def main():
         envs.observation_space["observation"].shape[1:],
         envs.action_space, 
     )
-    state_dict = torch.load(args.ckpt_start_path)
-    actor_critic.base.load_state_dict(state_dict['model_state_dict'])
-    expert.base.load_state_dict(state_dict['model_state_dict'])
-    actor_critic.to(device)
-    expert.to(device)
+    if args.ckpt_start_path is not None:
+        state_dict = torch.load(args.ckpt_start_path)
+        actor_critic.base.load_state_dict(state_dict['model_state_dict'])
+        expert.base.load_state_dict(state_dict['model_state_dict'])
+    actor_critic.to(sample_device)
+    expert.to(sample_device)
     expert.train(False)
     for param in expert.parameters() : 
         param.requires_grad = False
@@ -67,9 +73,12 @@ def main():
         args.num_mini_batch,
         args.value_loss_coef,
         args.entropy_coef,
+        kl_coef=args.kl_coef,
         lr=args.lr,
         eps=args.eps,
-        max_grad_norm=args.max_grad_norm
+        max_grad_norm=args.max_grad_norm, 
+        warmup_steps=args.warmup_steps,
+        device_ids=train_device_ids
     )
 
     rollouts = RolloutStorage(
@@ -86,7 +95,7 @@ def main():
     action_mask_train = flatten_multiplayers(obs["action_mask"])
     rollouts.obs[0].copy_(obs_train)
     rollouts.action_masks[0].copy_(action_mask_train)
-    rollouts.to(device)
+    rollouts.to(sample_device)
 
     start_time = datetime.now()
     start_time = time.strftime("%Y-%m-%d-%H-%M-%S")
@@ -105,7 +114,7 @@ def main():
 
     start = time.time()
     num_updates = int(args.num_env_steps) // args.num_steps // args.num_processes // 4
-    evaluator = Evaluator(actor_critic.base.state_dict(), expert.base.state_dict(), device)
+    evaluator = Evaluator(expert, sample_device)
     for iteration in range(num_updates):
         if args.use_linear_lr_decay:
             # decrease learning rate linearly
@@ -124,12 +133,17 @@ def main():
 
             obs, reward, done, infos = envs.step(action_per_envs)
 
+            if step % 100 == 0:
+                for i, done_ in enumerate(done) : 
+                    if done_ : 
+                        print(step, reward[i])
+
             # If done then clean the history of observations.
-            masks = torch.FloatTensor(
-                [[0.0] if done_ else [1.0] for done_ in done]
+            masks = torch.tensor(
+                [[0] if done_ else [1] for done_ in done], dtype=torch.uint8
             ).repeat(4, 1) # [num_processes] -> [num_processes * 4]
-            bad_masks = torch.FloatTensor(
-                [[0.0] if 'bad_transition' in info.keys() else [1.0] for info in infos]
+            bad_masks = torch.tensor(
+                [[0] if 'bad_transition' in info.keys() else [1] for info in infos], dtype=torch.uint8
             ).repeat(4, 1) # [num_processes] -> [num_processes * 4]
 
             # [num_envs, 4, *shape] -> [num_envs * 4, *shape]
@@ -157,24 +171,24 @@ def main():
         rollouts.after_update()
 
         total_num_steps = (iteration + 1) * args.num_processes * args.num_steps * 4
+        end = time.time()
         log_dict = {
             "Training/FPS": int(total_num_steps / (end - start)),
             "Training/Updates": iteration,
             "Training/Total Timesteps": total_num_steps,
+            'Loss/Policy Loss': action_loss,
+            'Loss/Value Loss': value_loss,
+            'Loss/dist_entropy': dist_entropy,
+            'Loss/kl_loss': kl_loss,
         }
         # We need to modify the log function to log the evaluation
         if iteration % (args.eval_interval // args.num_processes // args.num_steps // 4) == 0:
-            end = time.time()
-            evaluator.fit_from_model(actor_critic, device)
+            evaluator.fit_from_model(actor_critic, sample_device)
             average_success_rate, average_reward = evaluator.evaluate(args.eval_num_steps)
 
             log_dict.update({
                 'Evaluation/Average Success Rate': average_success_rate,
-                'Evaluation/Average Reward': average_reward,
-                'Loss/Policy Loss': action_loss,
-                'Loss/Value Loss': value_loss,
-                'Loss/dist_entropy': dist_entropy,
-                'Loss/kl_loss': kl_loss,
+                'Evaluation/Average Reward': average_reward
             })
 
             # save the checkpoint after every evaluation 

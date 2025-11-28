@@ -1,9 +1,7 @@
-gym
+gymnasium
 matplotlib
-pybullet
 stable-baselines3
 h5py
-shimmy
 torch 
 torchvision
 torchaudio
@@ -11,3 +9,4 @@ numpy
 tqdm
 PyMahjongGB
 wandb
+tianshou

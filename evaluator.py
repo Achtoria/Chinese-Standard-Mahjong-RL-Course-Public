@@ -1,13 +1,13 @@
 class Evaluator:
-    def __init__(self, baseline_model_path, device):
-        self.baseline_model_path = baseline_model_path
+    def __init__(self, base_model, device):
+        self.base_model = base_model
         self.device = device
 
     def fit_from_model(self, model, device): 
-        raise NotImplementedError
+        pass
 
     def fit_from_checkpoint(self, checkpoint_path, device):
-        raise NotImplementedError
+        pass
 
     def evaluate(self, num_episodes):
-        raise NotImplementedError
+        return 0.0, 0.0

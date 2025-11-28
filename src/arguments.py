@@ -45,10 +45,20 @@ def get_args():
         default=0.5,
         help='value loss coefficient (default: 0.5)')
     parser.add_argument(
+        '--kl-coef',
+        type=float,
+        default=0.1,
+        help='kl loss coefficient of reference policy (default: 0.1)')
+    parser.add_argument(
         '--max-grad-norm',
         type=float,
         default=0.5,
         help='max norm of gradients (default: 0.5)')
+    parser.add_argument(
+        '--warmup-steps',
+        type=int,
+        default=1e3,
+        help='number of warmup steps (default: 1e4)')
     parser.add_argument(
         '--seed', type=int, default=1, help='random seed (default: 1)')
     parser.add_argument(
@@ -115,9 +125,13 @@ def get_args():
         default=False,
         help='disables CUDA training')
     parser.add_argument(
-        '--device',
+        '--sample-device',
         default='cuda:0',
         help='device to use for training (default: cuda:0)')
+    parser.add_argument(
+        '--train-device-ids',
+        default=None,
+        help='device ids to use for multi gpu training (e.g.: 0,1,2,3, default: None)')
     parser.add_argument(
         '--use-linear-lr-decay',
         action='store_true',
@@ -125,7 +139,7 @@ def get_args():
         help='use a linear schedule on the learning rate')
     parser.add_argument(
         '--ckpt-start-path',
-        default='./checkpoints/supervised_model.pth')
+        default=None)
     args = parser.parse_args()
 
     args.cuda = not args.no_cuda and torch.cuda.is_available()

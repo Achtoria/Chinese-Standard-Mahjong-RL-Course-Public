@@ -4,27 +4,26 @@ from torch.utils.data.sampler import BatchSampler, SubsetRandomSampler
 
 class RolloutStorage(object):
     def __init__(self, num_steps, num_actors, obs_shape, action_space):
-        self.obs = torch.zeros(num_steps + 1, num_actors, *obs_shape)
-        self.rewards = torch.zeros(num_steps, num_actors, 1)
-        self.value_preds = torch.zeros(num_steps + 1, num_actors, 1)
-        self.returns = torch.zeros(num_steps + 1, num_actors, 1)
-        self.action_log_probs = torch.zeros(num_steps, num_actors, 1)
+        self.obs = torch.zeros(num_steps + 1, num_actors, *obs_shape, dtype=torch.uint8)
+        self.rewards = torch.zeros(num_steps, num_actors, 1, dtype=torch.float32)
+        self.value_preds = torch.zeros(num_steps + 1, num_actors, 1, dtype=torch.float32)
+        self.returns = torch.zeros(num_steps + 1, num_actors, 1, dtype=torch.float32)
+        self.action_log_probs = torch.zeros(num_steps, num_actors, 1, dtype=torch.float32)
         if action_space.__class__.__name__ == 'Discrete':
             action_shape = 1
         else:
             action_shape = action_space.shape[0]
-        self.actions = torch.zeros(num_steps, num_actors, action_shape)
-        self.action_masks = torch.zeros(num_steps + 1, num_actors, action_space.n)
-        if action_space.__class__.__name__ == 'Discrete':
-            self.actions = self.actions.long()
-        self.masks = torch.ones(num_steps + 1, num_actors, 1)
+        self.actions = torch.zeros(num_steps, num_actors, action_shape, dtype=torch.uint8)
+        self.action_masks = torch.zeros(num_steps + 1, num_actors, action_space.n, dtype=torch.uint8)
+        self.masks = torch.ones(num_steps + 1, num_actors, 1, dtype=torch.float32)
 
         # Masks that indicate whether it's a true terminal state
         # or time limit end state
-        self.bad_masks = torch.ones(num_steps + 1, num_actors, 1)
+        self.bad_masks = torch.ones(num_steps + 1, num_actors, 1, dtype=torch.float32)
 
         self.num_steps = num_steps
         self.step = 0
+        self.device = 'cpu'
 
     def to(self, device):
         self.obs = self.obs.to(device)
@@ -36,6 +35,7 @@ class RolloutStorage(object):
         self.action_masks = self.action_masks.to(device)
         self.masks = self.masks.to(device)
         self.bad_masks = self.bad_masks.to(device)
+        self.device = device
 
     def insert(self, obs, actions, action_masks, action_log_probs,
                value_preds, rewards, masks, bad_masks):
@@ -50,14 +50,21 @@ class RolloutStorage(object):
             masks: next terminal mask Tensor of shape (num_envs * num_players, 1)
             bad_masks: next bad mask Tensor of shape (num_envs * num_players, 1)
         """
-        self.obs[self.step + 1].copy_(obs)
-        self.actions[self.step].copy_(actions)
-        self.action_masks[self.step + 1].copy_(action_masks)
-        self.action_log_probs[self.step].copy_(action_log_probs)
-        self.value_preds[self.step].copy_(value_preds)
-        self.rewards[self.step].copy_(rewards)
-        self.masks[self.step + 1].copy_(masks)
-        self.bad_masks[self.step + 1].copy_(bad_masks)
+        # Helper function to move tensor to device only if needed
+        # This avoids unnecessary .to() calls when tensor is already on the correct device
+        def _to_device(tensor):
+            if isinstance(tensor, torch.Tensor) and tensor.device != self.device:
+                return tensor.to(self.device)
+            return tensor
+        
+        self.obs[self.step + 1].copy_(_to_device(obs))
+        self.actions[self.step].copy_(_to_device(actions))
+        self.action_masks[self.step + 1].copy_(_to_device(action_masks))
+        self.action_log_probs[self.step].copy_(_to_device(action_log_probs))
+        self.value_preds[self.step].copy_(_to_device(value_preds))
+        self.rewards[self.step].copy_(_to_device(rewards))
+        self.masks[self.step + 1].copy_(_to_device(masks))
+        self.bad_masks[self.step + 1].copy_(_to_device(bad_masks))
 
         self.step = (self.step + 1) % self.num_steps
 
@@ -117,13 +124,11 @@ class RolloutStorage(object):
         for indices in sampler:
             obs_batch = self.obs[:-1].view(-1, *self.obs.size()[2:])[indices]
             action_masks_batch = self.action_masks[:-1].view(-1, *self.action_masks.shape[2:])[indices]
-            actions_batch = self.actions.view(-1,
-                                              self.actions.size(-1))[indices]
+            actions_batch = self.actions.view(-1, self.actions.size(-1))[indices]
             value_preds_batch = self.value_preds[:-1].view(-1, 1)[indices]
             return_batch = self.returns[:-1].view(-1, 1)[indices]
             masks_batch = self.masks[:-1].view(-1, 1)[indices]
-            old_action_log_probs_batch = self.action_log_probs.view(-1,
-                                                                    1)[indices]
+            old_action_log_probs_batch = self.action_log_probs.view(-1, 1)[indices]
             if advantages is None:
                 adv_targ = None
             else:

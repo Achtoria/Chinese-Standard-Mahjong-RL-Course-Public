@@ -1,23 +1,16 @@
-import copy
-import glob
 import os
 from datetime import datetime
 import time
 from collections import deque
 
-import gym
 import numpy as np
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
-import torch.optim as optim
 
 from src import algo, utils
 from src.arguments import get_args
 from src.envs import make_vec_envs
 from src.model import Policy
 from src.storage import RolloutStorage
-from src.env import MahjongGBEnv
 from src.feature import FeatureAgent
 
 from torch.utils.tensorboard import SummaryWriter

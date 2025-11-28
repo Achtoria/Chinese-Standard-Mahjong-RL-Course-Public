@@ -1,13 +1,12 @@
-import gym
-from gym.spaces import Dict, Discrete, Box
+import gymnasium as gym
+from gymnasium.spaces import Dict, Discrete, Box
 from src.agent import MahjongGBAgent
 from src.feature import FeatureAgent
 import numpy as np
-import copy
+from collections import OrderedDict
 
 import random
 from collections import defaultdict
-from copy import deepcopy
 
 try:
     from MahjongGB import MahjongFanCalculator, MahjongShanten
@@ -22,29 +21,33 @@ class MahjongGBEnv(gym.Env):
     
     agent_names = ['player_%d' % i for i in range(1, 5)]
     
-    def __init__(self, seed = None):
+    def __init__(self):
         self.agentclz = FeatureAgent
         assert issubclass(self.agentclz, MahjongGBAgent), "ageng_clz must be a subclass of MahjongGBAgent!"
         self.duplicate = True
         # Init random seed
+        self.variety = -1
+        self.observation_space = Dict({
+            'observation': Box(0, 1, (4, self.agentclz.OBS_SIZE, 4, 9), dtype=np.uint8), 
+            'action_mask': Box(0, 1, (4, self.agentclz.ACT_SIZE,), dtype=np.uint8)
+        })
+        self.observation_space.spaces = OrderedDict(sorted(self.observation_space.spaces.items()))
+        self.action_space = self.agentclz.action_space
+        self.default_action_mask = np.zeros(self.agentclz.ACT_SIZE, dtype=np.uint8)
+        self.default_action_mask[-1] = 1
+    
+    def seed(self, seed = None):
         if seed is not None:
             assert seed >= 0, "seed must be a non-negative integer!"
             random.seed(seed)
         self.variety = -1 if seed is None else seed
-        self.r = random.Random()
-        self.observation_space = Dict({
-            'observation': Box(0, 1, (4, self.agentclz.OBS_SIZE, 4, 9)), 
-            'action_mask': Box(0, 1, (4, self.agentclz.ACT_SIZE,))
-        })
-        self.action_space = self.agentclz.action_space
-        action_mask = np.zeros(self.agentclz.ACT_SIZE)
-        action_mask[-1] = 1
-        self.defaultobs = {
-            "observation" : np.zeros((self.agentclz.OBS_SIZE, 4, 9)), 
-            "action_mask" : action_mask
-        }
-    
-    def reset(self, opponent_mask = 0.0, prevalentWind = -1, tileWall = ''):
+
+    def reset(self, seed = None, options = None):
+        super().reset(seed = seed)
+
+        opponent_mask = 0.0
+        prevalentWind = -1
+        tileWall = ''
         # Create agents to process features
         self.opponent_mask = opponent_mask
         self.agents = [self.agentclz(i) for i in range(4)]
@@ -79,7 +82,7 @@ class MahjongGBEnv(gym.Env):
         self.shownTiles = defaultdict(int)
         # Deal cards
         self._deal()
-        return self._obs()
+        return self._obs(), self._info()
     
     def bestshanten (self, pack, hand) : 
         try : 
@@ -92,15 +95,13 @@ class MahjongGBEnv(gym.Env):
                 shanten = min(shanten, MahjongShanten(tuple(pack), tuple(hand_copy)))
         return shanten
 
-    # We need to modify the step function to accept a numpy of actions for each environment
-    def step(self, _action_dict):
-        self.reward = {i : 0 for i in range(4)}
-        action_dict = {k : v for k, v in _action_dict.items() if v != self.agentclz.ACT_SIZE - 1}
+    def step(self, action_list):
+        self.reward = [0] * 4
         shanten_before = [self.bestshanten(self.packs[i], self.hands[i]) for i in range(4)]
         try:
             if self.state == 0:
                 # After Chi/Peng, prepare to Play
-                response = self.agents[self.curPlayer].action2response(action_dict[self.agent_names[self.curPlayer]]).split()
+                response = self.agents[self.curPlayer].action2response(action_list[self.curPlayer]).split()
                 if response[0] == 'Play':
                     self._discard(self.curPlayer, response[1])
                 else:
@@ -108,9 +109,8 @@ class MahjongGBEnv(gym.Env):
                 self.isAboutKong = False
             elif self.state == 1:
                 # After Draw, prepare to Hu/Play/Gang/BuGang
-                response = self.agents[self.curPlayer].action2response(action_dict[self.agent_names[self.curPlayer]]).split()
+                response = self.agents[self.curPlayer].action2response(action_list[self.curPlayer]).split()
                 if response[0] == 'Hu':
-                    self.shownTiles[self.curTile] += 1
                     self._checkMahjong(self.curPlayer, isSelfDrawn = True, isAboutKong = self.isAboutKong)
                 elif response[0] == 'Play':
                     self.hands[self.curPlayer].append(self.curTile)
@@ -123,7 +123,7 @@ class MahjongGBEnv(gym.Env):
                     raise Error(self.curPlayer)
             elif self.state == 2:
                 # After Play, prepare to Chi/Peng/Gang/Hu/Pass
-                responses = {i : self.agents[i].action2response(action_dict[self.agent_names[i]]) for i in range(4) if i != self.curPlayer}
+                responses = {i : self.agents[i].action2response(action_list[i]) for i in range(4) if i != self.curPlayer}
                 t = {i : responses[i].split() for i in responses}
                 # Priority: Hu > Peng/Gang > Chi
                 for j in range(1, 4):
@@ -159,7 +159,7 @@ class MahjongGBEnv(gym.Env):
                                 self._draw(self.curPlayer)
             elif self.state == 3:
                 # After BuGang, prepare to Hu/Pass
-                responses = {i : self.agents[i].action2response(action_dict[self.agent_names[i]]) for i in range(4) if i != self.curPlayer}
+                responses = {i : self.agents[i].action2response(action_list[i]) for i in range(4) if i != self.curPlayer}
                 for j in range(1, 4):
                     i = (self.curPlayer + j) % 4
                     if responses[i] == 'Hu':
@@ -182,12 +182,12 @@ class MahjongGBEnv(gym.Env):
                 self.reward[i] += 0.1 * (shanten_before[i] - shanten_after[i])
             else : 
                 self.reward[i] += 1.0 * (shanten_before[i] - shanten_after[i])
-        return self._obs(), self._reward(), self._done(), self._info()
+        return self._obs(), self._reward(), self._done(), False, self._info()
         
     def _obs(self): 
         obs = {
-            "observation" : np.zeros((4, self.agentclz.OBS_SIZE, 4, 9)), 
-            "action_mask" : np.zeros((4, self.agentclz.ACT_SIZE))
+            "observation" : np.zeros((4, self.agentclz.OBS_SIZE, 4, 9), dtype=np.uint8), 
+            "action_mask" : np.zeros((4, self.agentclz.ACT_SIZE), dtype=np.uint8)
         }
         # print(self.obs.keys())
         for k in range(4) : 
@@ -195,11 +195,12 @@ class MahjongGBEnv(gym.Env):
                 obs["observation"][k] = self.obs[k]["observation"]
                 obs["action_mask"][k] = self.obs[k]["action_mask"]
             else : 
-                obs["observation"][k] = self.defaultobs["observation"]
-                obs["action_mask"][k] = self.defaultobs["action_mask"]
+                obs["observation"][k] = self.agents[k]._obs()["observation"]
+                # Set the agent can not action in this environment
+                obs["observation"][k][self.agentclz.OFFSET_OBS['CAN_ACTION']] = 0
+                obs["action_mask"][k] = self.default_action_mask
         return obs
     
-    # We need to modify the reward function to return a numpy of rewards for each player
     def _reward(self):
         return np.array([self.reward[k] for k in range(4)])
     
@@ -207,7 +208,7 @@ class MahjongGBEnv(gym.Env):
         return self.done
     
     def _info(self):
-        return {self.agent_names[k]: {} for k in range(4)}
+        return {k: {} for k in range(4)}
     
     def _drawTile(self, player):
         if self.duplicate:

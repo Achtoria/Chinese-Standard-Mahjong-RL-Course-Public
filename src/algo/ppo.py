@@ -14,12 +14,12 @@ class PPO():
         num_mini_batch,
         value_loss_coef,
         entropy_coef,
+        kl_coef=0.1, 
         lr=None,
         eps=None,
         max_grad_norm=None,
         use_clipped_value_loss=True, 
         warmup_steps=1e4, 
-        kl_coef=0.1, 
         device_ids=None
     ):
         self.actor_critic = actor_critic
@@ -62,18 +62,21 @@ class PPO():
                     value_preds_batch, return_batch, masks_batch, old_action_log_probs_batch, \
                         adv_targ = sample
 
+                # Figure out the steps that the agent can not act
+                valid_action_batch = (action_masks_batch[:, -1] == 0)
+                num_valid_batchs = valid_action_batch.sum()
                 # Reshape to do in a single forward pass for all steps
-                values, action_log_probs, dist, dist_entropy, _ = self.actor_critic.evaluate_actions(
-                    obs_batch, masks_batch, actions_batch, action_masks_batch
+                values, action_log_probs, actor_logits, dist_entropy = self.actor_critic(
+                    obs_batch, actions_batch, action_masks_batch
                 )
-                _, _, dist_expert, _, _ = self.expert.evaluate_actions(
-                    obs_batch, masks_batch, actions_batch, action_masks_batch
+                _, _, actor_expert_logits, _ = self.expert(
+                    obs_batch, actions_batch, action_masks_batch
                 ) 
 
-                ratio = torch.exp(action_log_probs - old_action_log_probs_batch)
-                surr1 = ratio * adv_targ
-                surr2 = torch.clamp(ratio, 1.0 - self.clip_param, 1.0 + self.clip_param) * adv_targ
-                action_loss = -torch.min(surr1, surr2).mean()
+                ratio = torch.exp(action_log_probs - old_action_log_probs_batch) 
+                surr1 = ratio * adv_targ # [B, 1]
+                surr2 = torch.clamp(ratio, 1.0 - self.clip_param, 1.0 + self.clip_param) * adv_targ # [B, 1]
+                action_loss = -(torch.min(surr1, surr2) * valid_action_batch).sum() / num_valid_batchs
 
                 if self.use_clipped_value_loss:
                     value_pred_clipped = value_preds_batch + \
@@ -84,9 +87,12 @@ class PPO():
                 else:
                     value_loss = 0.5 * (return_batch - values).pow(2).mean()
                 
-                kl_loss = torch.distributions.kl.kl_divergence(dist, dist_expert).mean() 
+                actor_dist = self.actor_critic.module.dist(actor_logits)
+                expert_dist = self.expert.module.dist(actor_expert_logits)
+                kl_loss = torch.distributions.kl.kl_divergence(actor_dist, expert_dist).mean() 
 
                 self.optimizer.zero_grad()
+                dist_entropy = dist_entropy.mean()
                 loss = value_loss * self.value_loss_coef + action_loss - dist_entropy * self.entropy_coef
                 if self.iterations < self.warmup_steps : 
                     loss += kl_loss * self.kl_coef
