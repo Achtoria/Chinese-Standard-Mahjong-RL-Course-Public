@@ -11,7 +11,7 @@ from src.arguments import get_args
 from src.envs import make_vec_envs
 from src.model import Policy
 from src.storage import RolloutStorage
-from evaluator import Evaluator
+from evaluator import Evaluator, ModelPool
 
 
 def flatten_multiplayers(x): 
@@ -46,6 +46,7 @@ def main():
         print(f"Training on devices: {train_device_ids}")
 
     envs = make_vec_envs(args.seed, args.num_processes)
+    envs_eval = make_vec_envs(args.seed, args.num_processes)
 
     actor_critic = Policy(
         envs.observation_space["observation"].shape[1:],
@@ -114,7 +115,17 @@ def main():
 
     start = time.time()
     num_updates = int(args.num_env_steps) // args.num_steps // args.num_processes // 4
-    evaluator = Evaluator(expert, sample_device)
+    
+    initial_checkpoint_path = os.path.join(save_path, "initial_expert.pt")
+    torch.save(expert.base.state_dict(), initial_checkpoint_path)
+    
+    model_pool = ModelPool(
+        initial_checkpoint_path,
+        envs.observation_space["observation"].shape[1:],
+        envs.action_space,
+        sample_device
+    )
+    evaluator = Evaluator(envs_eval, model_pool, sample_device)
     for iteration in range(num_updates):
         if args.use_linear_lr_decay:
             # decrease learning rate linearly
@@ -181,21 +192,32 @@ def main():
             'Loss/dist_entropy': dist_entropy,
             'Loss/kl_loss': kl_loss,
         }
-        # We need to modify the log function to log the evaluation
         if iteration % (args.eval_interval // args.num_processes // args.num_steps // 4) == 0:
             evaluator.fit_from_model(actor_critic, sample_device)
-            average_success_rate, average_reward = evaluator.evaluate(args.eval_num_steps)
+            eval_results = evaluator.evaluate(args.eval_num_steps)
+            log_dict.update(eval_results)
+            
+            eval_elo = eval_results.get('Eval/elo', 0.0)
+            max_pool_elo = model_pool.get_max_elo()
+            
+            if eval_elo > max_pool_elo:
+                checkpoint_path = os.path.join(
+                    save_path, 
+                    f"model_pool_{iteration}_{eval_elo:.0f}.pt"
+                )
+                torch.save(actor_critic.base.state_dict(), checkpoint_path)
+                model_id = model_pool.add_model(checkpoint_path, eval_elo)
+                log_dict['ModelPool/size'] = len(model_pool.checkpoint_paths)
+                log_dict['ModelPool/max_elo'] = model_pool.get_max_elo()
+                log_dict['ModelPool/avg_elo'] = model_pool.get_avg_elo()
+                print(f"Added model to pool with ELO {eval_elo:.2f} (pool max: {max_pool_elo:.2f})")
 
-            log_dict.update({
-                'Evaluation/Average Success Rate': average_success_rate,
-                'Evaluation/Average Reward': average_reward
-            })
-
-            # save the checkpoint after every evaluation 
             if (iteration % (args.save_interval // args.num_processes // args.num_steps // 4) == 0 \
                 or iteration == num_updates - 1) and args.save_dir != "":
+                avg_win_rate = eval_results.get('Eval/avg_win_rate', 0.0)
+                avg_reward = eval_results.get('Eval/avg_reward', 0.0)
                 torch.save(actor_critic.base.state_dict(), 
-                        os.path.join(save_path, f"{args.env_name}_{iteration}_{average_success_rate:.2f}_{average_reward:.2f}.pt"))
+                        os.path.join(save_path, f"{args.env_name}_{iteration}_{avg_win_rate:.2f}_{avg_reward:.2f}.pt"))
 
         wandb.log(log_dict, step=total_num_steps)
 

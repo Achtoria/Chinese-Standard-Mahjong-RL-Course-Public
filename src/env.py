@@ -95,13 +95,13 @@ class MahjongGBEnv(gym.Env):
                 shanten = min(shanten, MahjongShanten(tuple(pack), tuple(hand_copy)))
         return shanten
 
-    def step(self, action_list):
+    def step(self, action_np):
         self.reward = [0] * 4
         shanten_before = [self.bestshanten(self.packs[i], self.hands[i]) for i in range(4)]
         try:
             if self.state == 0:
                 # After Chi/Peng, prepare to Play
-                response = self.agents[self.curPlayer].action2response(action_list[self.curPlayer]).split()
+                response = self.agents[self.curPlayer].action2response(action_np[self.curPlayer]).split()
                 if response[0] == 'Play':
                     self._discard(self.curPlayer, response[1])
                 else:
@@ -109,7 +109,7 @@ class MahjongGBEnv(gym.Env):
                 self.isAboutKong = False
             elif self.state == 1:
                 # After Draw, prepare to Hu/Play/Gang/BuGang
-                response = self.agents[self.curPlayer].action2response(action_list[self.curPlayer]).split()
+                response = self.agents[self.curPlayer].action2response(action_np[self.curPlayer]).split()
                 if response[0] == 'Hu':
                     self._checkMahjong(self.curPlayer, isSelfDrawn = True, isAboutKong = self.isAboutKong)
                 elif response[0] == 'Play':
@@ -123,7 +123,7 @@ class MahjongGBEnv(gym.Env):
                     raise Error(self.curPlayer)
             elif self.state == 2:
                 # After Play, prepare to Chi/Peng/Gang/Hu/Pass
-                responses = {i : self.agents[i].action2response(action_list[i]) for i in range(4) if i != self.curPlayer}
+                responses = {i : self.agents[i].action2response(action_np[i]) for i in range(4) if i != self.curPlayer}
                 t = {i : responses[i].split() for i in responses}
                 # Priority: Hu > Peng/Gang > Chi
                 for j in range(1, 4):
@@ -159,7 +159,7 @@ class MahjongGBEnv(gym.Env):
                                 self._draw(self.curPlayer)
             elif self.state == 3:
                 # After BuGang, prepare to Hu/Pass
-                responses = {i : self.agents[i].action2response(action_list[i]) for i in range(4) if i != self.curPlayer}
+                responses = {i : self.agents[i].action2response(action_np[i]) for i in range(4) if i != self.curPlayer}
                 for j in range(1, 4):
                     i = (self.curPlayer + j) % 4
                     if responses[i] == 'Hu':

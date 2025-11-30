@@ -47,7 +47,7 @@ def get_args():
     parser.add_argument(
         '--kl-coef',
         type=float,
-        default=0.1,
+        default=0.01,
         help='kl loss coefficient of reference policy (default: 0.1)')
     parser.add_argument(
         '--max-grad-norm',
