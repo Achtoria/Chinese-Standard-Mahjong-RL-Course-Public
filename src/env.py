@@ -15,7 +15,10 @@ except:
     raise
 
 class Error(Exception):
-    pass
+    """Custom exception for MahjongGB environment errors with detailed context"""
+    def __init__(self, message):
+        self.message = message
+        super().__init__(self.message)
 
 class MahjongGBEnv(gym.Env):
     
@@ -97,7 +100,7 @@ class MahjongGBEnv(gym.Env):
 
     def step(self, action_np):
         self.reward = [0] * 4
-        shanten_before = [self.bestshanten(self.packs[i], self.hands[i]) for i in range(4)]
+        # shanten_before = [self.bestshanten(self.packs[i], self.hands[i]) for i in range(4)]
         try:
             if self.state == 0:
                 # After Chi/Peng, prepare to Play
@@ -105,7 +108,7 @@ class MahjongGBEnv(gym.Env):
                 if response[0] == 'Play':
                     self._discard(self.curPlayer, response[1])
                 else:
-                    raise Error(self.curPlayer)
+                    raise Error(f"State 0 (After Chi/Peng): Player {self.curPlayer} invalid action '{response[0]}', expected 'Play'")
                 self.isAboutKong = False
             elif self.state == 1:
                 # After Draw, prepare to Hu/Play/AnGang/BuGang
@@ -120,7 +123,7 @@ class MahjongGBEnv(gym.Env):
                 elif response[0] == 'BuGang' and not self.myWallLast and not self.wallLast:
                     self._promoteKong(self.curPlayer, response[1])
                 else:
-                    raise Error(self.curPlayer)
+                    raise Error(f"State 1 (After Draw): Player {self.curPlayer} invalid action '{response[0]}' or wall constraint violated (myWallLast={self.myWallLast}, wallLast={self.wallLast})")
             elif self.state == 2:
                 # After Play, prepare to Chi/Peng/Gang/Hu/Pass
                 responses = {i : self.agents[i].action2response(action_np[i]) for i in range(4) if i != self.curPlayer}
@@ -147,11 +150,11 @@ class MahjongGBEnv(gym.Env):
                         else:
                             for j in range(1, 4):
                                 i = (self.curPlayer + j) % 4
-                                if t[i][0] != 'Pass': raise Error(i)
+                                if t[i][0] != 'Pass': raise Error(f"State 2 (After Play): Player {i} invalid action '{t[i][0]}', expected 'Pass' when no one claims")
                             if self.wallLast:
                                 # A draw
                                 self.obs = {i : self.agents[i].request2obs('Huang') for i in range(4)}
-                                self.reward = [-1, -1, -1, -1]
+                                self.reward = [0, 0, 0, 0]
                                 self.done = True
                             else:
                                 # Next player
@@ -168,20 +171,30 @@ class MahjongGBEnv(gym.Env):
                 else:
                     for j in range(1, 4):
                         i = (self.curPlayer + j) % 4
-                        if responses[i] != 'Pass': raise Error(i)
+                        if responses[i] != 'Pass': raise Error(f"State 3 (After BuGang): Player {i} invalid action '{responses[i]}', expected 'Pass' or 'Hu'")
                     self._draw(self.curPlayer)
         except Error as e:
-            player = e.args[0]
+            print(f"Error: {e.message}")
+            # Try to extract player ID from error message or default to curPlayer
+            try:
+                # Extract player number from error message if present
+                import re
+                match = re.search(r'Player (\d+)', e.message)
+                player = int(match.group(1)) if match else self.curPlayer
+            except:
+                player = self.curPlayer
             self.obs = {i : self.agents[i].request2obs('Player %d Invalid' % player) for i in range(4)}
             self.reward = [10] * 4
             self.reward[player] = -30
             self.done = True
         shanten_after = [self.bestshanten(self.packs[i], self.hands[i]) for i in range(4)]
+        '''
         for i in range(4) : 
             if shanten_before[i] > shanten_after[i] : 
                 self.reward[i] += 0.1 * (shanten_before[i] - shanten_after[i])
             else : 
                 self.reward[i] += 1.0 * (shanten_before[i] - shanten_after[i])
+        '''
         return self._obs(), self._reward(), self._done(), False, self._info()
         
     def _obs(self): 
@@ -249,7 +262,7 @@ class MahjongGBEnv(gym.Env):
         self.obs = {player : self.agents[player].request2obs('Draw %s' % tile)}
     
     def _discard(self, player, tile):
-        if tile not in self.hands[player]: raise Error(player)
+        if tile not in self.hands[player]: raise Error(f"_discard: Player {player} tried to discard '{tile}' but it's not in hand {self.hands[player]}")
         self.hands[player].remove(tile)
         self.shownTiles[tile] += 1
         self.wallLast = not self._canDrawTile((player + 1) % 4)
@@ -260,7 +273,7 @@ class MahjongGBEnv(gym.Env):
     
     def _kong(self, player, tile):
         self.hands[player].append(self.curTile)
-        if self.hands[player].count(tile) < 4: raise Error(player)
+        if self.hands[player].count(tile) < 4: raise Error(f"_kong (Gang): Player {player} tried to kong '{tile}' but only has {self.hands[player].count(tile)} tiles, hand={self.hands[player]}")
         for i in range(4): self.hands[player].remove(tile)
         # offer: 0 for self, 123 for up/oppo/down
         self.packs[player].append(('GANG', tile, (player + 4 - self.curPlayer) % 4))
@@ -275,7 +288,7 @@ class MahjongGBEnv(gym.Env):
     
     def _pung(self, player, tile):
         self.hands[player].append(self.curTile)
-        if self.hands[player].count(tile) < 3: raise Error(player)
+        if self.hands[player].count(tile) < 3: raise Error(f"_pung (Peng): Player {player} tried to peng '{tile}' but only has {self.hands[player].count(tile)} tiles, hand={self.hands[player]}")
         for i in range(3): self.hands[player].remove(tile)
         # offer: 0 for self, 123 for up/oppo/down
         self.packs[player].append(('PENG', tile, (player + 4 - self.curPlayer) % 4))
@@ -295,7 +308,7 @@ class MahjongGBEnv(gym.Env):
         num = int(tile[1])
         for i in range(-1, 2):
             t = color + str(num + i)
-            if t not in self.hands[player]: raise Error(player)
+            if t not in self.hands[player]: raise Error(f"_chow (Chi): Player {player} tried to chi with middle tile '{tile}' but missing '{t}', hand={self.hands[player]}")
             self.hands[player].remove(t)
             self.shownTiles[t] += 1
         # offer: 123 for which tile is offered
@@ -310,7 +323,7 @@ class MahjongGBEnv(gym.Env):
     
     def _concealedKong(self, player, tile):
         self.hands[player].append(self.curTile)
-        if self.hands[player].count(tile) < 4: raise Error(player)
+        if self.hands[player].count(tile) < 4: raise Error(f"_concealedKong (AnGang): Player {player} tried to angang '{tile}' but only has {self.hands[player].count(tile)} tiles, hand={self.hands[player]}")
         for i in range(4): self.hands[player].remove(tile)
         # offer: 0 for self, 123 for up/oppo/down
         self.packs[player].append(('GANG', tile, (player + 4 - self.curPlayer) % 4))
@@ -331,7 +344,7 @@ class MahjongGBEnv(gym.Env):
         for i in range(len(self.packs[player])):
             if self.packs[player][i][0] == 'PENG' and self.packs[player][i][1] == tile:
                 idx = i
-        if idx < 0: raise Error(player)
+        if idx < 0: raise Error(f"_promoteKong (BuGang): Player {player} tried to bugang '{tile}' but no matching PENG found, packs={self.packs[player]}, hand={self.hands[player]}")
         self.hands[player].remove(tile)
         offer = self.packs[player][idx][2]
         self.packs[player][idx] = ('GANG', tile, offer)
@@ -363,7 +376,7 @@ class MahjongGBEnv(gym.Env):
             fanCnt = 0
             for fanPoint, cnt, fanName, fanNameEn in fans:
                 fanCnt += fanPoint * cnt
-            if fanCnt < 8: raise Error('Not Enough Fans')
+            if fanCnt < 8: raise Error(f"_checkMahjong (Hu): Player {player} not enough fans (only {fanCnt}/8), hand={self.hands[player]}, pack={self.packs[player]}, winTile={self.curTile}")
             self.obs = {i : self.agents[i].request2obs('Player %d Hu' % player) for i in range(4)}
             # reward normalize
             self.reward = [-1] * 4
@@ -374,6 +387,6 @@ class MahjongGBEnv(gym.Env):
                 self.reward[self.curPlayer] -= 1
             self.done = True
         except Exception as e:
-            raise Error(player)
+            raise Error(f"_checkMahjong (Hu): Player {player} invalid win attempt - {type(e).__name__}: {str(e)}, hand={self.hands[player]}, pack={self.packs[player]}, winTile={self.curTile}, isSelfDrawn={isSelfDrawn}")
             
             

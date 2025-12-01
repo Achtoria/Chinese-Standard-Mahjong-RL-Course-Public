@@ -10,3 +10,4 @@ tqdm
 PyMahjongGB
 wandb
 tianshou
+transformers

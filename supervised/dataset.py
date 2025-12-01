@@ -3,7 +3,7 @@ import h5py
 import torch
 from torch.utils.data import Dataset
 
-class MahjongTensorDataset(torch.utils.data.Dataset):
+class MahjongTensorDataset(Dataset):
     def __init__(self, folder):
 
         self.files = sorted([
@@ -33,7 +33,12 @@ class MahjongTensorDataset(torch.utils.data.Dataset):
             if idx < cur + count:
                 local_idx = idx - cur
                 sample = {k: torch.tensor(f[k][local_idx]) for k in f.keys()}
-                return sample['observation'].to(torch.float32), sample['action_mask'].to(torch.float32), sample['action'].to(torch.long)
+                if 'value' in sample:
+                    return sample['observation'].to(torch.float32), sample['action_mask'].to(torch.float32), \
+                        sample['value'].to(torch.float32), sample['action'].to(torch.long), sample['done'].to(torch.bool)
+                else:
+                    return sample['observation'].to(torch.float32), sample['action_mask'].to(torch.float32), \
+                        0, sample['action'].to(torch.long), 0
             cur += count
         raise IndexError
 

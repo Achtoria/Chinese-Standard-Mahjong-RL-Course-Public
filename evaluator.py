@@ -111,9 +111,10 @@ class Evaluator:
     
     def _run_episodes(self, num_baseline_players, num_episodes):
         """Run episodes and collect results with batched forward passes."""
+        num_envs = self.envs.num_envs
         results = []
         obs = self.envs.reset()
-        episode_steps = [0] * self.envs.num_envs
+        episode_steps = [0] * num_envs
         baseline_model_indices = {}
         
         # For accumulating ELO updates

@@ -29,7 +29,7 @@ class Policy(nn.Module):
         dist = self.dist(actor_features)
 
         if deterministic:
-            action = dist.mode()
+            action = dist.mode
         else:
             action = dist.sample()
         action_log_probs = dist.log_prob(action)

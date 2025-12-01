@@ -5,10 +5,14 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim 
 import wandb
+from datetime import datetime
+import time
+from torch.utils.data import DataLoader, random_split
 from src.model import ResnetBase
 from src.feature import FeatureAgent
+from src.utils import MaskedLabelSmoothingLoss
 from supervised.dataset import MahjongTensorDataset
-from torch.utils.data import DataLoader, random_split
+
 
 
 # ==================== Training Configuration ====================
@@ -17,14 +21,20 @@ GPU_IDS = [0, 1, 2, 3]  # Specify GPU IDs to use, e.g., [0, 1] for GPU 0 and 1
                          # Set to [0] for single GPU, or [] for CPU only
 
 # Training hyperparameters
-BATCH_SIZE = 256         # Batch size per GPU 
+BATCH_SIZE = 512         # Batch size per GPU, Large batch size is better for supervised learning(Monte Carlo value function approximation)
 EPOCHS_NUM = 20
-ENTROPY_COEF = 0.02
+VALUE_LOSS_COEF = 0.5
+SMOOTHING = 0.1
 NUM_WORKERS = 16          # Number of data loading workers per GPU
 # ================================================================
 
 def train(model, device, num_gpus=1):
-    trainset = MahjongTensorDataset('supervised/dataset/20251130_213219')
+    start_time = datetime.now()
+    start_time = time.strftime("%Y-%m-%d-%H-%M-%S")
+    save_path = os.path.join('checkpoints', start_time)
+    os.makedirs(save_path, exist_ok=True)
+
+    trainset = MahjongTensorDataset('supervised/dataset/20251201_190211')
     train_size = int(0.9 * len(trainset))
     valid_size = len(trainset) - train_size 
     (trainset, validset) = random_split(trainset, [train_size, valid_size])
@@ -46,7 +56,8 @@ def train(model, device, num_gpus=1):
     print(f"Total num_workers: {effective_num_workers}")
     print(f"Train dataset size: {len(trainset)}, Valid dataset size: {len(validset)}")
 
-    criterion = nn.CrossEntropyLoss()
+    criterion = MaskedLabelSmoothingLoss(smoothing=SMOOTHING)
+    standard_criterion = nn.CrossEntropyLoss()
     optimizer = optim.AdamW(model.parameters(), lr=0.0001, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.02)
     scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=EPOCHS_NUM*len(trainloader))
     Aloss = 0
@@ -54,24 +65,34 @@ def train(model, device, num_gpus=1):
 
     for epoch in range(EPOCHS_NUM):
         (Sloss, cnt) = (0, 0)
+        (allcpdict, allpdict) = (0, 0)
         with tqdm.tqdm(trainloader, desc=f"Training epoch {epoch}", leave=False) as tepoch:
             for (i, data) in enumerate(tepoch, 0):
-                *inputs, labels = data
-                inputs = [x.to(device) for x in inputs]
-                labels = labels.to(device)
+                obs, action_mask, value, labels, done = [d.to(device) for d in data]
                 optimizer.zero_grad()
-                outputs = model(inputs[0], inputs[1])
-                dist = torch.distributions.Categorical(logits=outputs[1])
+                value_pred, logits = model(obs, action_mask)
+                dist = torch.distributions.Categorical(logits=logits)
                 entropy = torch.mean(dist.entropy())
                 
-                loss = criterion(outputs[1], labels) - ENTROPY_COEF * entropy
+                if torch.all(done): 
+                    policy_loss = 0
+                else:
+                    assert torch.all(action_mask[~done].gather(1, labels[~done].unsqueeze(1)) == 1), "action_mask[labels] is not all true"
+                    policy_loss = criterion(logits[~done], labels[~done], action_mask[~done]) # skip last step
+                value_loss = VALUE_LOSS_COEF * F.mse_loss(value_pred.squeeze(-1), value) # value_pred [B, 1] -> [B]
+                loss = policy_loss + value_loss
                 loss.backward()
                 optimizer.step()
                 (Sloss, cnt) = (Sloss + loss.item(), cnt + 1)
+                (_, pred) = torch.max(logits, dim=1) 
+                allcpdict += torch.sum(labels[~done] == pred[~done])
+                allpdict += labels[~done].shape[0]
                 
                 # Log to wandb
                 wandb.log({
                     'loss': loss.item(),
+                    'policy_loss': policy_loss.item(),
+                    'value_loss': value_loss.item(),
                     'entropy': entropy.item(),
                     'global_step': global_step
                 }, step=global_step)
@@ -81,42 +102,51 @@ def train(model, device, num_gpus=1):
 
         scheduler.step()
         Aloss = Sloss / cnt
+        train_acc = allcpdict / allpdict
         print(f"epoch = {epoch}, average loss = {Aloss:.5f}")
+        print(f'train Accuracy : {train_acc:.5f}')
+        wandb.log({'train_accuracy': train_acc, 'epoch': epoch}, step=global_step)
         with torch.no_grad():
             (allcpdict, allpdict) = (0, 0)
-            with tqdm.tqdm(trainloader, desc=f"Train Accuracy epoch {epoch}", leave=False) as tepoch:
-                for (i, data) in enumerate(tepoch, 0):
-                    *inputs, labels = data
-                    inputs = [x.to(device) for x in inputs]
-                    labels = labels.to(device)
-                    outputs = model(inputs[0], inputs[1])
-                    (_, pred) = torch.max(outputs[1], dim=1) 
-                    allcpdict += torch.sum(labels == pred)
-                    allpdict += labels.shape[0]
-            # calculate accuracy
-            train_acc = allcpdict / allpdict
-            wandb.log({'train_accuracy': train_acc, 'epoch': epoch}, step=global_step)
-            print(f'train Accuracy : {train_acc:.5f}')
-            (allcpdict, allpdict) = (0, 0)
-            (Sloss, cnt) = (0, 0)
+            (Sloss, Spolicy_loss, Svalue_loss, Sentropy_loss, cnt) = (0, 0, 0, 0, 0)
             with tqdm.tqdm(validloader, desc=f"Valid Accuracy epoch {epoch}", leave=False) as tepoch:
                 for (i, data) in enumerate(tepoch, 0):
-                    *inputs, labels = data
-                    inputs = [x.to(device) for x in inputs]
+                    obs, action_mask, value, labels, done = data
+                    value = value.to(device)
                     labels = labels.to(device)
-                    outputs = model(inputs[0], inputs[1])
-                    loss = criterion(outputs[1], labels)
+                    done = done.to(device)
+                    value_pred, logits = model(obs.to(device), action_mask.to(device))
+                    dist = torch.distributions.Categorical(logits=logits)
+                    entropy = torch.mean(dist.entropy())
+                    
+                    if torch.all(done): 
+                        policy_loss = 0
+                    else:
+                        policy_loss = criterion(logits[~done], labels[~done], action_mask[~done]) # skip last step
+                    value_loss = VALUE_LOSS_COEF * F.mse_loss(value_pred.squeeze(-1), value) # value_pred [B, 1] -> [B], value)
+                    loss = policy_loss + value_loss
                     (Sloss, cnt) = (Sloss + loss.item(), cnt + 1)
-                    (_, pred) = torch.max(outputs[1], dim=1) 
-                    allcpdict += torch.sum(labels == pred)
-                    allpdict += labels.shape[0]
+                    Spolicy_loss += policy_loss.item()
+                    Svalue_loss += value_loss.item()
+                    Sentropy += entropy.item()
+                    (_, pred) = torch.max(logits, dim=1) 
+                    allcpdict += torch.sum(labels[~done] == pred[~done])
+                    allpdict += labels[~done].shape[0]
             Aloss = Sloss / cnt 
             valid_acc = allcpdict / allpdict
+            wandb.log({
+                'valid_loss': Aloss, 
+                'valid_accuracy': valid_acc, 
+                'valid_policy_loss': Spolicy_loss / cnt, 
+                'valid_value_loss': Svalue_loss / cnt, 
+                'valid_entropy': Sentropy / cnt
+            }, step=global_step)
             print(f'valid Accuracy : {valid_acc:.5f}')
-            wandb.log({'valid_loss': Aloss, 'valid_accuracy': valid_acc}, step=global_step)
+            print(f'valid Policy Loss : {Spolicy_loss / cnt:.5f}')
+            print(f'valid Value Loss : {Svalue_loss / cnt:.5f}')
+            print(f'valid Entropy : {Sentropy / cnt:.5f}')
 
-            path = f'checkpoints/supervised_model_{epoch}.pth'
-            os.makedirs('checkpoints', exist_ok=True)
+            path = os.path.join(save_path, f'supervised_model_{epoch}.pth')
 
             # Save the actual model (unwrap DataParallel if needed)
             model_to_save = model.module if hasattr(model, 'module') else model
@@ -128,18 +158,6 @@ def train(model, device, num_gpus=1):
             }, path)
     
     wandb.finish()
-
-    path = f'checkpoints/supervised_model.pth'
-    os.makedirs('checkpoints', exist_ok=True)
-
-    # Save the actual model (unwrap DataParallel if needed)
-    model_to_save = model.module if hasattr(model, 'module') else model
-    torch.save({
-        'epoch': EPOCHS_NUM, 
-        'model_state_dict': model_to_save.state_dict(), 
-        'optimizer_state_dict': optimizer.state_dict(), 
-        'loss': Aloss
-    }, path)
 
 
 if __name__ == '__main__':
@@ -154,7 +172,7 @@ if __name__ == '__main__':
         config={
             "batch_size": BATCH_SIZE,
             "epochs": EPOCHS_NUM,
-            "entropy_coef": ENTROPY_COEF,
+            "smoothing": SMOOTHING,
             "num_workers": NUM_WORKERS,
             "gpu_ids": GPU_IDS,
             "optimizer": "AdamW",

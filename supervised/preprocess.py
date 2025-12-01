@@ -12,8 +12,27 @@ import h5py
 from datetime import datetime
 import shutil
 from tqdm import tqdm
+import itertools
 
 DATACHUNK_SIZE = 100000
+
+
+def merge_data(data): 
+    return list(itertools.chain.from_iterable(data.values()))
+
+def is_SelfDrawn(scores):
+    min_score = min(scores)
+    max_score = max(scores)
+    return not (max_score == -3 * min_score)
+
+def normalize_reward(scores):
+    reward = [-1] * 4
+    win_player = scores.index(max(scores))
+    lose_player = scores.index(min(scores))
+    reward[win_player] = (scores[win_player] / 2) ** 0.5
+    if not is_SelfDrawn(scores):
+        reward[lose_player] -= 1
+    return reward
 
 def parse_match(lines):
     """Parse a single match from text lines"""
@@ -36,7 +55,6 @@ def parse_match(lines):
             
     return match_data
 
-
 def preprocess(match_lines):
     """Process a single match from text format"""
     global data
@@ -48,6 +66,7 @@ def preprocess(match_lines):
     # Filter out matches with low scores or invalid data
     if match_data['scores'] is None or max(match_data['scores']) < 32:
         return
+    reward = normalize_reward(match_data['scores'])
     
     # Initialize round wind
     if match_data['wind'] is None:
@@ -60,11 +79,21 @@ def preprocess(match_lines):
     
     # Process each line
     i = 0
-    while i < len(match_lines):
+    match_len = len(match_lines)
+    while i < match_len:
         line = match_lines[i].strip()
         parts = line.split()
         
         if "Huang" in parts or "Hu" in parts:
+            # for j in range(4): 
+            #     obs = agents[j].request2obs(line)
+            #     data[j].append({
+            #         'observation': obs['observation'],
+            #         'action_mask': obs['action_mask'],
+            #         'action': 0,
+            #         'value': reward[j], 
+            #         'done': True, 
+            #     })
             break 
         # Skip irrelevant lines (headers, scores, etc.)    
         if not line or any(line.startswith(k) for k in ['Match', 'Wind', 'Fan', 'Score']):
@@ -91,7 +120,7 @@ def preprocess(match_lines):
             
             # Look for the player's immediate decision (Play, AnGang, BuGang, Hu)
             response = None
-            if i + 1 < len(match_lines):
+            if i + 1 < match_len:
                 next_line = match_lines[i + 1].strip()
                 next_parts = next_line.split()
                 # Ensure the next line belongs to the same player
@@ -120,10 +149,12 @@ def preprocess(match_lines):
             assert response is not None, f"[Match {match_id}] No response for draw: {line}"
             action = agents[player_id].response2action(response)
             assert obs['action_mask'][action] == 1, f"[Match {match_id}] Invalid action: {response} after draw {line}"
-            data.append({
+            data[player_id].append({
                 'observation': obs['observation'],
                 'action_mask': obs['action_mask'],
-                'action': action
+                'action': action, 
+                'value': reward[player_id], 
+                'done': False, 
             })
         # --- Play (Player discards a tile - Key Logic) ---
         elif action_type == 'Play':
@@ -132,7 +163,7 @@ def preprocess(match_lines):
             # 1. Parse response in the next line (Who Hu/Chi/Peng/Gang/Pass, or who was Ignored)
             responses = {}  # player_id -> response_string
             
-            if i + 1 < len(match_lines):
+            if i + 1 < match_len and not match_lines[i + 1].strip().startswith('Huang'):
                 next_line = match_lines[i + 1].strip()
                 next_parts = next_line.split()
                 
@@ -189,10 +220,12 @@ def preprocess(match_lines):
 
                     action = agents[j].response2action(action_str)
                     assert obs['action_mask'][action] == 1, f"[Match {match_id}] Invalid action: {action} after {action_type} {tile} {line}"
-                    data.append({
+                    data[j].append({
                         'observation': obs['observation'],
                         'action_mask': obs['action_mask'],
-                        'action': action
+                        'action': action, 
+                        'value': reward[j], 
+                        'done': False, 
                     })
         # --- Chi/Peng/Gang (Action Execution) ---
         elif action_type in ['Chi', 'Peng', 'Gang']:
@@ -210,7 +243,7 @@ def preprocess(match_lines):
             # Only Chi and Peng are immediately followed by Play
             # Gang (Exposed Kong) is followed by Draw, which is handled by the main loop
             if action_type in ['Chi', 'Peng']:
-                if i + 1 < len(match_lines):
+                if i + 1 < match_len:
                     next_line = match_lines[i + 1].strip()
                     next_parts = next_line.split()
                     assert len(next_parts) >= 4, f"[Match {match_id}] Invalid next line: {next_line} after {action_type} {tile_info} {line}"
@@ -222,10 +255,12 @@ def preprocess(match_lines):
                     # Get decision for the tile to play after Chi/Peng
                     action = agents[player_id].response2action(f"Play {play_tile}")
                     assert obs[player_id]['action_mask'][action] == 1, f"[Match {match_id}] Invalid action: {action} after {action_type} {tile_info} {line}"
-                    data.append({
+                    data[player_id].append({
                         'observation': obs[player_id]['observation'],
                         'action_mask': obs[player_id]['action_mask'],
-                        'action': action
+                        'action': action, 
+                        'value': reward[player_id], 
+                        'done': False, 
                     })
         # --- AnGang (Concealed Kong) ---
         elif action_type == 'AnGang':
@@ -244,7 +279,7 @@ def preprocess(match_lines):
                 obs = agents[j].request2obs(f'Player {player_id} BuGang {tile}')
                 
                 # Check for Robbing the Kong (Hu)
-                if j != player_id and i + 1 < len(match_lines):
+                if j != player_id and i + 1 < match_len:
                     next_line = match_lines[i + 1].strip()
                     next_parts = next_line.split()
                     
@@ -252,19 +287,15 @@ def preprocess(match_lines):
                     assert next_parts[0] == 'Player', f"[Match {match_id}] Invalid next line: {next_line} after BuGang {tile} {line}"
                     if next_parts[2] == 'Hu' and int(next_parts[1]) == j:
                         action = agents[j].response2action(f"Hu {tile}")
-                        if obs['action_mask'][action] == 1:
-                            data.append({
-                                'observation': obs['observation'],
-                                'action_mask': obs['action_mask'],
-                                'action': action
-                            })
                     else: 
                         action = agents[j].response2action("Pass")
                     assert obs['action_mask'][action] == 1, f"[Match {match_id}] Invalid action: {action} after BuGang {tile} {line}"
-                    data.append({
+                    data[j].append({
                         'observation': obs['observation'],
                         'action_mask': obs['action_mask'],
-                        'action': action
+                        'action': action, 
+                        'value': reward[j], 
+                        'done': False, 
                     })
                 # Note: Implicit Pass for Robbing Kong could be handled here similar to Play,
                 # but it's rare and often explicitly Ignored in logs, so skipped for simplicity.
@@ -305,15 +336,19 @@ def load_file(path):
     with tqdm(matches, desc=f"Processing {filename}", leave=False) as pbar:
         for match_lines in pbar:
             preprocess(match_lines)
-            data_transitions = len(data)
+            data_transitions = sum(len(data_) for data_ in data.values())
             pbar.set_postfix(num_transitions=total_transitions+data_transitions)
             if data_transitions > DATACHUNK_SIZE:
+                merged_data = merge_data(data)
                 with h5py.File(os.path.join(dataset_dir, f'dataset_{id}.h5'), 'w') as f:
-                    for key in data[0].keys() : 
-                        data_arr = np.stack([np.array(transition[key]) for transition in data])
-                        f.create_dataset(key, data = data_arr.astype(np.uint8), dtype='uint8')
+                    for key in merged_data[0].keys() : 
+                        data_arr = np.stack([np.array(transition[key]) for transition in merged_data])
+                        if key == 'value':
+                            f.create_dataset(key, data = data_arr.astype(np.float32), dtype='float32')
+                        else:
+                            f.create_dataset(key, data = data_arr.astype(np.uint8), dtype='uint8')
                     id += 1
-                    data = []
+                    data = {id: [] for id in range(4)}
                 total_transitions += data_transitions
 
 
@@ -332,7 +367,7 @@ if __name__ == '__main__':
     else:
         print(f"Warning: {feature_agent_src} not found, skipping copy")
     
-    data = []
+    data = {id: [] for id in range(4)}
     data_path = './supervised/data/ijcai_dataset/raw/'
     id = 0
     total_transitions = 0
@@ -342,13 +377,17 @@ if __name__ == '__main__':
             if os.path.isfile(file_path) : 
                 load_file(file_path)
                 
+    merged_data = merge_data(data)
     # Save remaining data
-    if len(data) > 0:
+    if len(merged_data) > 0:
         with h5py.File(os.path.join(dataset_dir, f'dataset_{id}.h5'), 'w') as f:
-            for key in data[0].keys() : 
-                data_arr = np.stack([np.array(transition[key]) for transition in data])
-                f.create_dataset(key, data = data_arr.astype(np.uint8), dtype='uint8')
-        print(f"Final dataset saved: {len(data)} transitions")
+            for key in merged_data[0].keys() : 
+                data_arr = np.stack([np.array(transition[key]) for transition in merged_data])
+                if key == 'value':
+                    f.create_dataset(key, data = data_arr.astype(np.float32), dtype='float32')
+                else:
+                    f.create_dataset(key, data = data_arr.astype(np.uint8), dtype='uint8')
+        print(f"Final dataset saved: {len(merged_data)} transitions")
     
     print(f"\nDataset saved to {dataset_dir}")
     print(f"Total number of dataset files: {id + 1}")

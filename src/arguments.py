@@ -15,15 +15,10 @@ def get_args():
         default=1e-5,
         help='RMSprop optimizer epsilon (default: 1e-5)')
     parser.add_argument(
-        '--alpha',
-        type=float,
-        default=0.99,
-        help='RMSprop optimizer apha (default: 0.99)')
-    parser.add_argument(
         '--gamma',
         type=float,
-        default=0.99,
-        help='discount factor for rewards (default: 0.99)')
+        default=1.0,
+        help="discount factor for rewards (default: 1.0, cause we use state that can' t act in Rollouts.)")
     parser.add_argument(
         '--use-gae',
         action='store_true',
@@ -47,8 +42,23 @@ def get_args():
     parser.add_argument(
         '--kl-coef',
         type=float,
-        default=0.01,
+        default=0.1,
         help='kl loss coefficient of reference policy (default: 0.1)')
+    parser.add_argument(
+        '--kl-target-start', 
+        type=float,
+        default=0.005,
+        help='start kl target (default: 0.005)')
+    parser.add_argument(
+        '--kl-target-end', 
+        type=float,
+        default=0.05,
+        help='end kl target (default: 0.05)')
+    parser.add_argument(
+        '--temperature-start',
+        type=float, 
+        default=2.0, 
+        help='start temperature (default: 2.0)')
     parser.add_argument(
         '--max-grad-norm',
         type=float,
@@ -57,8 +67,8 @@ def get_args():
     parser.add_argument(
         '--warmup-steps',
         type=int,
-        default=1e3,
-        help='number of warmup steps (default: 1e4)')
+        default=2e3,
+        help='number of warmup steps (default: 2e3)')
     parser.add_argument(
         '--seed', type=int, default=1, help='random seed (default: 1)')
     parser.add_argument(
@@ -102,10 +112,10 @@ def get_args():
         default=10000000,
         help='eval interval, one eval per n total timesteps (default: 1000000)')
     parser.add_argument(
-        '--eval-num-steps',
+        '--eval-episodes',
         type=int,
-        default=2000000,
-        help='number of total timesteps to evaluate (default: 2000000)')
+        default=20000,
+        help='number of total episodes to evaluate (default: 20000)')
     parser.add_argument(
         '--num-env-steps',
         type=int,

@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
+from transformers import get_cosine_schedule_with_warmup
 
 
 class PPO():
@@ -12,14 +13,17 @@ class PPO():
         clip_param,
         ppo_epoch,
         num_mini_batch,
+        num_iterations,
         value_loss_coef,
         entropy_coef,
         kl_coef=0.1, 
+        kl_target_start=0.005,
+        kl_target_end=0.05,
         lr=None,
         eps=None,
         max_grad_norm=None,
         use_clipped_value_loss=True, 
-        warmup_steps=1e4, 
+        warmup_steps=2e3, 
         device_ids=None
     ):
         self.actor_critic = actor_critic
@@ -36,6 +40,11 @@ class PPO():
         self.value_loss_coef = value_loss_coef
         self.entropy_coef = entropy_coef
         self.kl_coef = kl_coef
+        self.kl_coef_upper = 10.0
+        self.kl_coef_lower = 0.01
+        self.kl_target = self.kl_target_start
+        self.kl_target_start = kl_target_start
+        self.kl_target_end = kl_target_end
 
         self.max_grad_norm = max_grad_norm
         self.use_clipped_value_loss = use_clipped_value_loss
@@ -43,6 +52,12 @@ class PPO():
         self.warmup_steps = warmup_steps
         self.iterations = 0
         self.optimizer = optim.Adam(actor_critic.parameters(), lr=lr, eps=eps)
+        self.total_steps = ppo_epoch * num_mini_batch * num_iterations
+        self.lr_scheduler = get_cosine_schedule_with_warmup(
+            self.optimizer, 
+            num_warmup_steps=warmup_steps, 
+            num_training_steps=self.total_steps
+        )
 
     def update(self, rollouts):
         advantages = rollouts.returns[:-1] - rollouts.value_preds[:-1]
@@ -93,19 +108,23 @@ class PPO():
 
                 self.optimizer.zero_grad()
                 dist_entropy = dist_entropy.mean()
-                loss = value_loss * self.value_loss_coef + action_loss - dist_entropy * self.entropy_coef
-                if self.iterations < self.warmup_steps : 
-                    loss += kl_loss * self.kl_coef
+                loss = value_loss * self.value_loss_coef + action_loss - dist_entropy * self.entropy_coef + kl_loss * self.kl_coef
                 loss.backward()
                 nn.utils.clip_grad_norm_(self.actor_critic.parameters(), self.max_grad_norm)
                 self.optimizer.step()
+                self.lr_scheduler.step()
+                self.iterations += 1
+                self.kl_target = self.kl_target_start + (self.kl_target_end - self.kl_target_start) * self.iterations / self.total_steps
+                if kl_loss.item() > self.kl_target * 1.5: 
+                    self.kl_coef = min(self.kl_coef * 2, self.kl_coef_upper)
+                elif kl_loss.item() < self.kl_target / 1.5:
+                    self.kl_coef = max(self.kl_coef / 2, self.kl_coef_lower)
 
                 value_loss_epoch += value_loss.item()
                 action_loss_epoch += action_loss.item()
                 dist_entropy_epoch += dist_entropy.item()
                 kl_loss_epoch += kl_loss.item()
 
-            self.iterations += 1    
 
         num_updates = self.ppo_epoch * self.num_mini_batch
 

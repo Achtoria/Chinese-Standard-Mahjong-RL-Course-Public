@@ -311,7 +311,7 @@ class FeatureAgent(MahjongGBAgent):
         if action < self.OFFSET_ACT['AnGang']:
             return 'Gang'
         if action < self.OFFSET_ACT['BuGang']:
-            return 'Gang ' + self.TILE_LIST[action - self.OFFSET_ACT['AnGang']]
+            return 'AnGang ' + self.TILE_LIST[action - self.OFFSET_ACT['AnGang']]
         return 'BuGang ' + self.TILE_LIST[action - self.OFFSET_ACT['BuGang']]
     
     '''

@@ -85,7 +85,7 @@ class RandomSeatWrapper(gym.Wrapper):
     def step(self, action_np):
         # action_np is a numpy array of shape (4,)
         # We need to map it to the original environment's player permutation
-        original_action_np = action_np[self.permutation]
+        original_action_np = action_np[self.inverse_permutation]
         
         # Step the underlying environment
         obs, reward, done, truncated, info = self.env.step(original_action_np)
