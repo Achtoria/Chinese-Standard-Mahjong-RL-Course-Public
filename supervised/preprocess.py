@@ -2,215 +2,354 @@
 注意，botzone 上国标麻将的规则山尾可以吃碰，但是下发库中限制了这种情况，一般不会影响胜负。
 所以在采数据的时候按照 botzone 上规则，后面 rl fine-tuning 按照下发库中的规则。
 '''
-from a2c_ppo_acktr.feature import FeatureAgent
-
+from src.feature import FeatureAgent
 
 import os 
 import numpy as np
 import torch
 import json
 import h5py
+from datetime import datetime
+import shutil
+from tqdm import tqdm
 
-def formatter (response) : 
-    myresponse = response.copy()
-    for i, s in enumerate(response) : 
-        myresponse[i] = s.capitalize()
-        if s == 'BUGANG' or s == 'ANGANG' : 
-            myresponse[i] = myresponse[i][:2] + myresponse[i][2].upper() + myresponse[i][3:]
-    return myresponse
+DATACHUNK_SIZE = 100000
 
-def preprocess (trajectory) : 
-    if np.array(trajectory['scores']).max() < 32 : 
-        return 
-    agents = [FeatureAgent(0)] * 4
-    angang = [-1] * 4
-    angangtile = None
-    ### 注意修改 botzone respone 为全大写，本地有大小写区分的情况。
-    for i in range(len(trajectory['log']) // 2) : 
-        for j in range(4) : 
-            # print(i, j)
-            request = trajectory['log'][2 * i]['output']['content'][str(j)] 
-            response = trajectory['log'][2 * i + 1][str(j)]['response']
-            request = request.split()
-            response = formatter(response.split())
-            # if j == 0 : 
-                # print(i, j)
-                # print(request)
-                # print(response)
-                # print(agents[j].packs[0])
-                # print(agents[j].hand)
-            '''
-            if j == 1 and len(agents[j].packs[0]) * 3 + len(agents[j].hand) > 13: 
-                print(i, len(agents[j].packs[0]) * 3 + len(agents[j].hand))
-            '''
-            if request[0] == '0' : 
-                seatWind = int(request[1])
-                agents[j] = FeatureAgent(seatWind)
-                agents[j].request2obs('Wind %s' % request[2])
-            elif request[0] == '1' : 
-                agents[j].request2obs(' '.join(['Deal', *request[5:]]))
-            elif request[0] == '2' : 
-                obs = agents[j].request2obs('Draw %s' % request[1])
-                if response[0] == 'Gang':
-                    response[0] = 'AnGang'
-                    angang[j] = i
-                    angangtile = response[1]
-                response = ' '.join(response)
-                action = agents[j].response2action(response)
-                if obs['action_mask'][action] != 1 : 
-                    continue
-                assert obs['action_mask'][action]
-                data.append({
-                    'observation' : obs['observation'], 
-                    'action_mask' : obs['action_mask'], 
-                    'action' : action
-                })
-            else : 
-                p = int(request[1])
-                if request[2] == 'DRAW':
-                    agents[j].request2obs('Player %d Draw' % p)
-                elif request[2] == 'GANG':
-                    if angang[p] == i - 1 and p == j :
-                        agents[j].request2obs('Player %d AnGang %s' % (p, angangtile))
-                    elif angang[p] == i - 1 :
-                        agents[j].request2obs('Player %d AnGang' % p)
+def parse_match(lines):
+    """Parse a single match from text lines"""
+    match_data = {
+        'id': None, 
+        'lines': lines,
+        'wind': None,
+        'scores': None
+    }
+    
+    for line in lines:
+        parts = line.split()
+        if line.startswith('Match'):
+            match_data['id'] = parts[1]
+        elif line.startswith('Wind'):
+            match_data['wind'] = int(parts[1])
+        elif line.startswith('Score'):
+            scores = [int(x) for x in parts[1:]]
+            match_data['scores'] = scores
+            
+    return match_data
+
+
+def preprocess(match_lines):
+    """Process a single match from text format"""
+    global data
+    
+    # Parse match info
+    match_data = parse_match(match_lines)
+    match_id = match_data['id']
+    
+    # Filter out matches with low scores or invalid data
+    if match_data['scores'] is None or max(match_data['scores']) < 32:
+        return
+    
+    # Initialize round wind
+    if match_data['wind'] is None:
+        return
+    
+    # Initialize agents with seat wind
+    agents = [FeatureAgent(j) for j in range(4)] 
+    for agent in agents:
+        agent.request2obs(f"Wind {match_data['wind']}")
+    
+    # Process each line
+    i = 0
+    while i < len(match_lines):
+        line = match_lines[i].strip()
+        parts = line.split()
+        
+        if "Huang" in parts or "Hu" in parts:
+            break 
+        # Skip irrelevant lines (headers, scores, etc.)    
+        if not line or any(line.startswith(k) for k in ['Match', 'Wind', 'Fan', 'Score']):
+            i += 1
+            continue
+        assert len(parts) >= 4, f"[Match {match_id}] Invalid line: {line}"
+        assert parts[0] == 'Player', f"[Match {match_id}] Invalid line: {line}"
+            
+        player_id = int(parts[1])
+        action_type = parts[2]
+        
+        # --- Deal (Initial Hand) ---
+        if action_type == 'Deal':
+            tiles = parts[3:]
+            agents[player_id].request2obs('Deal ' + ' '.join(tiles))
+        # --- Draw (Player draws a tile) ---
+        elif action_type == 'Draw':
+            tile = parts[3]
+            # Get observation state
+            obs = agents[player_id].request2obs(f'Draw {tile}')
+            for j in range(4):
+                if j != player_id:
+                    agents[j].request2obs(f'Player {player_id} Draw')
+            
+            # Look for the player's immediate decision (Play, AnGang, BuGang, Hu)
+            response = None
+            if i + 1 < len(match_lines):
+                next_line = match_lines[i + 1].strip()
+                next_parts = next_line.split()
+                # Ensure the next line belongs to the same player
+                if len(next_parts) >= 3 and next_parts[0] == 'Player' and int(next_parts[1]) == player_id:
+                    act = next_parts[2]
+                    # Target is the tile operated on (default to drawn tile)
+                    assert len(next_parts) > 3, f"[Match {match_id}] Invalid next line: {next_line} after draw {line}"
+                    target = next_parts[3]
+                    
+                    if act == 'Play': 
+                        response = f"Play {target}"
+                    elif act in ['AnGang']: 
+                        # Gang after drawing is usually treated as AnGang logic here
+                        response = f"AnGang {target}"
+                    elif act == 'BuGang': 
+                        response = f"BuGang {target}"
+                    elif act == 'Hu': 
+                        response = f"Hu {target}"
                     else:
-                        agents[j].request2obs('Player %d Gang' % p)
-                elif request[2] == 'BUGANG':
-                    obs = agents[j].request2obs('Player %d BuGang %s' % (p, request[3]))
-                    if p != j :
-                        response = ' '.join(response)
-                        action = agents[j].response2action(response)
-                        if obs['action_mask'][action] != 1 : 
-                            continue
-                        assert obs['action_mask'][action]
-                        data.append({
-                            'observation' : obs['observation'], 
-                            'action_mask' : obs['action_mask'], 
-                            'action' : action
-                        })
+                        assert False, f"[Match {match_id}] Invalid action type: {act} after draw {line}"
                 else:
-                    if request[2] == 'CHI':
-                        agents[j].request2obs('Player %d Chi %s' % (p, request[3]))
-                    elif request[2] == 'PENG':
-                        agents[j].request2obs('Player %d Peng' % p)
-                    obs = agents[j].request2obs('Player %d Play %s' % (p, request[-1]))
-                    if p == j:
-                        continue
-                    else:
-                        myresponse = ' '.join(response)
-                        if response[0] == 'Hu' or response == 'Pass':
-                            action = agents[j].response2action(myresponse)
-                            if obs['action_mask'][action] != 1 : 
-                                continue
-                            assert obs['action_mask'][action]
-                            data.append({
-                                'observation' : obs['observation'], 
-                                'action_mask' : obs['action_mask'], 
-                                'action' : action
-                            })
-                        elif response[0] == 'Gang':
-                            myresponse += ' ' + request[-1]
-                            action = agents[j].response2action(myresponse)
-                            if obs['action_mask'][action] != 1 : 
-                                continue
-                            assert obs['action_mask'][action]
-                            data.append({
-                                'observation' : obs['observation'], 
-                                'action_mask' : obs['action_mask'], 
-                                'action' : action
-                            })
-                        elif response[0] in ('Peng', 'Chi') :
-                            if response[0] == 'Peng' : 
-                                action = agents[j].response2action(response[0] + ' ' + request[-1])
-                                '''
-                                if obs['action_mask'][action] != 1 : 
-                                    # print(action, agents[j].action2response(action))
-                                    # print(agents[j].hand)
-                                    for k in range(len(obs['action_mask'])) : 
-                                        if obs['action_mask'][k] == 1 : 
-                                            print(k, agents[j].action2response(k))
-                                '''
-                                if obs['action_mask'][action] != 1 : 
-                                    continue
-                                assert obs['action_mask'][action]
-                                data.append({
-                                    'observation' : obs['observation'], 
-                                    'action_mask' : obs['action_mask'], 
-                                    'action' : action
-                                })                            
-                            else : 
-                                assert(request[-1][0] == response[1][0])
-                                action = agents[j].response2action(response[0] + ' ' + request[-1] + ' ' + response[1])
-                                
-                                '''
-                                if obs['action_mask'][action] != 1 : 
-                                    print(action, agents[j].action2response(action))
-                                    print(agents[j].hand)
-                                    for k in range(len(obs['action_mask'])) : 
-                                        if obs['action_mask'][k] == 1 : 
-                                            print(k, agents[j].action2response(k))
-                                '''
-                                if obs['action_mask'][action] != 1 : 
-                                    continue 
-                                data.append({
-                                    'observation' : obs['observation'], 
-                                    'action_mask' : obs['action_mask'], 
-                                    'action' : action
-                                })     
-                                obs = agents[j].request2obs('Player %d '% j + ' '.join(response))
-                                action = agents[j].response2action("Play " + response[2])
-                                if obs['action_mask'][action] == 1 : 
-                                    data.append({
-                                        'observation' : obs['observation'], 
-                                        'action_mask' : obs['action_mask'], 
-                                        'action' : action
-                                    })    
-                                agents[j].request2obs('Player %d Un' % j + ' '.join(response))
-
-
-
+                    assert False, f"[Match {match_id}] Invalid next line: {next_line} after draw {line}"
+            else:
+                assert False, f"[Match {match_id}] No next line for draw: {line}"
+            
+            assert response is not None, f"[Match {match_id}] No response for draw: {line}"
+            action = agents[player_id].response2action(response)
+            assert obs['action_mask'][action] == 1, f"[Match {match_id}] Invalid action: {response} after draw {line}"
+            data.append({
+                'observation': obs['observation'],
+                'action_mask': obs['action_mask'],
+                'action': action
+            })
+        # --- Play (Player discards a tile - Key Logic) ---
+        elif action_type == 'Play':
+            tile = parts[3]
+            
+            # 1. Parse response in the next line (Who Hu/Chi/Peng/Gang/Pass, or who was Ignored)
+            responses = {}  # player_id -> response_string
+            
+            if i + 1 < len(match_lines):
+                next_line = match_lines[i + 1].strip()
+                next_parts = next_line.split()
                 
+                # Only parse if next line starts with 'Player' (excludes Huang/Score)
+                if next_parts[0] != 'Huang' and next_parts[0] != 'Score':
+                    assert len(next_parts) >= 4, f"[Match {match_id}] Invalid next line: {next_line} after play {line}"
+                responder_id = int(next_parts[1])
+                resp_action = next_parts[2]
+                
+                # Record the actual action taken
+                assert resp_action in ['Chi', 'Peng', 'Gang', 'Hu', 'Draw'], f"[Match {match_id}] Invalid action type: {resp_action} after play {line}"
+                if resp_action in ['Chi', 'Peng', 'Gang', 'Hu']:
+                    # Determine response string format
+                    if resp_action == 'Chi':
+                        middle_tile = next_parts[3]
+                        responses[responder_id] = f"Chi {tile} {middle_tile}"
+                    elif resp_action in ['Peng', 'Gang', 'Hu']:
+                        assert next_parts[3] == tile, f"[Match {match_id}] Tile {tile} not found in next line: {next_line} after play {line}"
+                        responses[responder_id] = f"{resp_action} {tile}"
+                    
+                    # Parse "Ignore" section to identify players who wanted to act but were ignored
+                    j = 4  # Offset after "Player N Action Tile"
+                    while j < len(next_parts):
+                        assert next_parts[j] == 'Ignore', f"[Match {match_id}] Invalid next line: {next_line} after play {line}"
+                        assert j + 4 < len(next_parts) and next_parts[j + 1] == 'Player', f"[Match {match_id}] Invalid next line: {next_line} after play {line}"
+                        assert next_parts[j + 1] == 'Player', f"[Match {match_id}] Invalid next line: {next_line} after play {line}"
 
-def load_file (path) : 
-    try : 
-        with open(path, "r", encoding = "utf-8") as f :
-            for i, line in enumerate(f) :
-                if line.strip() :
-                    # print(f"cur file : {path}, cur line : {i}")
-                    try:
-                        trajectory = json.loads(line)
-                        preprocess(trajectory)
-                    except json.JSONDecodeError as e:
-                        print(f"file : {path} [Line {i+1}] JSONDecodeError: {e}")
-                        continue
-    except UnicodeDecodeError: 
-        return 
+                        ignored_player = int(next_parts[j + 2])
+                        ignored_action = next_parts[j + 3]
+                        
+                        # Record the action they wanted to take (not Pass!)
+                        if ignored_action == 'Chi':
+                            middle_tile = next_parts[j + 4]
+                            responses[ignored_player] = f"Chi {tile} {middle_tile}"
+                        elif ignored_action in ['Peng', 'Gang', 'Hu']:
+                            # Peng/Gang/Hu use the played tile
+                            responses[ignored_player] = f"{ignored_action} {tile}"
+                        else:
+                            assert False, f"[Match {match_id}] Invalid action type: {ignored_action} after play {line}"
+                        j += 5
+            else:
+                assert False, f"[Match {match_id}] No next line for play: {line}"
+            
+            # 2. Update state for all Agents and collect data
+            for j in range(4):
+                # Update state: someone played 'tile'
+                obs = agents[j].request2obs(f'Player {player_id} Play {tile}')
+                
+                # Only non-playing players need to make decisions
+                if j != player_id:
+                    action_str = "Pass"
+                    if j in responses:
+                        action_str = responses[j]
+
+                    action = agents[j].response2action(action_str)
+                    assert obs['action_mask'][action] == 1, f"[Match {match_id}] Invalid action: {action} after {action_type} {tile} {line}"
+                    data.append({
+                        'observation': obs['observation'],
+                        'action_mask': obs['action_mask'],
+                        'action': action
+                    })
+        # --- Chi/Peng/Gang (Action Execution) ---
+        elif action_type in ['Chi', 'Peng', 'Gang']:
+            assert len(parts) >= 4, f"[Match {match_id}] Invalid line: {line}"
+            tile_info = parts[3]
+            # Update state for the actor
+            obs = {}
+            for j in range(4): 
+                if action_type == 'Chi':
+                    obs[j] = agents[j].request2obs(f'Player {player_id} Chi {tile_info}')
+                else:
+                    # Peng/Gang don't always need specific tile info here as context is known
+                    obs[j] = agents[j].request2obs(f'Player {player_id} {action_type}') 
+            
+            # Only Chi and Peng are immediately followed by Play
+            # Gang (Exposed Kong) is followed by Draw, which is handled by the main loop
+            if action_type in ['Chi', 'Peng']:
+                if i + 1 < len(match_lines):
+                    next_line = match_lines[i + 1].strip()
+                    next_parts = next_line.split()
+                    assert len(next_parts) >= 4, f"[Match {match_id}] Invalid next line: {next_line} after {action_type} {tile_info} {line}"
+                    assert next_parts[0] == 'Player', f"[Match {match_id}] Invalid next line: {next_line} after {action_type} {tile_info} {line}"
+                    assert int(next_parts[1]) == player_id, f"[Match {match_id}] Invalid next line: {next_line} after {action_type} {tile_info} {line}"
+                    assert next_parts[2] == 'Play', f"[Match {match_id}] Invalid next line: {next_line} after {action_type} {tile_info} {line}"
+                    play_tile = next_parts[3]
+                    
+                    # Get decision for the tile to play after Chi/Peng
+                    action = agents[player_id].response2action(f"Play {play_tile}")
+                    assert obs[player_id]['action_mask'][action] == 1, f"[Match {match_id}] Invalid action: {action} after {action_type} {tile_info} {line}"
+                    data.append({
+                        'observation': obs[player_id]['observation'],
+                        'action_mask': obs[player_id]['action_mask'],
+                        'action': action
+                    })
+        # --- AnGang (Concealed Kong) ---
+        elif action_type == 'AnGang':
+            # Usually AnGang is a direct response to Draw, handled in the Draw block.
+            # This block is mainly for updating the state machine.
+            assert len(parts) >= 4, f"[Match {match_id}] Invalid line: {line}"
+            tile = parts[3]
+            agents[player_id].request2obs(f'Player {player_id} AnGang {tile}')
+            for j in range(4): 
+                if j != player_id:
+                    agents[j].request2obs(f'Player {player_id} AnGang')
+        # --- BuGang (Added Kong) ---
+        elif action_type == 'BuGang':
+            tile = parts[3]
+            for j in range(4):
+                obs = agents[j].request2obs(f'Player {player_id} BuGang {tile}')
+                
+                # Check for Robbing the Kong (Hu)
+                if j != player_id and i + 1 < len(match_lines):
+                    next_line = match_lines[i + 1].strip()
+                    next_parts = next_line.split()
+                    
+                    assert len(next_parts) >= 4, f"[Match {match_id}] Invalid next line: {next_line} after BuGang {tile} {line}"
+                    assert next_parts[0] == 'Player', f"[Match {match_id}] Invalid next line: {next_line} after BuGang {tile} {line}"
+                    if next_parts[2] == 'Hu' and int(next_parts[1]) == j:
+                        action = agents[j].response2action(f"Hu {tile}")
+                        if obs['action_mask'][action] == 1:
+                            data.append({
+                                'observation': obs['observation'],
+                                'action_mask': obs['action_mask'],
+                                'action': action
+                            })
+                    else: 
+                        action = agents[j].response2action("Pass")
+                    assert obs['action_mask'][action] == 1, f"[Match {match_id}] Invalid action: {action} after BuGang {tile} {line}"
+                    data.append({
+                        'observation': obs['observation'],
+                        'action_mask': obs['action_mask'],
+                        'action': action
+                    })
+                # Note: Implicit Pass for Robbing Kong could be handled here similar to Play,
+                # but it's rare and often explicitly Ignored in logs, so skipped for simplicity.
+        else:
+            assert False, f"[Match {match_id}] Invalid action type: {action_type}"
+
+        i += 1
+
+
+def load_file(path):
+    """Load and process matches from text file"""
+    global data, id, total_transitions, dataset_dir
+    
+    # Extract filename from path for display
+    filename = os.path.basename(path)
+    
+    with open(path, "r", encoding="utf-8") as f:
+        lines = f.readlines()
+    
+    # Split into matches
+    matches = []
+    current_match = []
+    
+    for line in lines:
+        line = line.strip()
+        if line.startswith('Match'):
+            if current_match:
+                matches.append(current_match)
+            current_match = [line]
+        elif line:
+            current_match.append(line)
+    
+    # Add last match
+    if current_match:
+        matches.append(current_match)
+    
+    # Process each match with progress bar
+    with tqdm(matches, desc=f"Processing {filename}", leave=False) as pbar:
+        for match_lines in pbar:
+            preprocess(match_lines)
+            data_transitions = len(data)
+            pbar.set_postfix(num_transitions=total_transitions+data_transitions)
+            if data_transitions > DATACHUNK_SIZE:
+                with h5py.File(os.path.join(dataset_dir, f'dataset_{id}.h5'), 'w') as f:
+                    for key in data[0].keys() : 
+                        data_arr = np.stack([np.array(transition[key]) for transition in data])
+                        f.create_dataset(key, data = data_arr.astype(np.uint8), dtype='uint8')
+                    id += 1
+                    data = []
+                total_transitions += data_transitions
 
 
 if __name__ == '__main__':
     
+    # Create dataset directory with timestamp
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    dataset_dir = f'./supervised/dataset/{timestamp}'
+    os.makedirs(dataset_dir, exist_ok=True)
+    
+    # Copy FeatureAgent source file to dataset directory
+    feature_agent_src = './src/feature.py'
+    if os.path.exists(feature_agent_src):
+        shutil.copy2(feature_agent_src, os.path.join(dataset_dir, 'feature.py'))
+        print(f"FeatureAgent source copied to {dataset_dir}/feature.py")
+    else:
+        print(f"Warning: {feature_agent_src} not found, skipping copy")
+    
     data = []
-    data_path = './supervised/data/'
+    data_path = './supervised/data/ijcai_dataset/raw/'
     id = 0
+    total_transitions = 0
     for root, dirs, files in os.walk(data_path):
         for file in files:
             file_path = os.path.join(root, file)
             if os.path.isfile(file_path) : 
                 load_file(file_path)
-                num = len(data)
-                print(f"finish {file_path}, transitions num = {num}")
-                if num > 100000 : 
-                    with h5py.File(os.path.join('./supervised/dataset', f'dataset_{id}.h5'), 'w') as f:
-                        for key in data[0].keys() : 
-                            data_arr = np.stack([np.array(transition[key]) for transition in data])
-                            f.create_dataset(key, data = data_arr.astype(np.int16), dtype='int16')
-                    id += 1
-                    data = []
                 
+    # Save remaining data
+    if len(data) > 0:
+        with h5py.File(os.path.join(dataset_dir, f'dataset_{id}.h5'), 'w') as f:
+            for key in data[0].keys() : 
+                data_arr = np.stack([np.array(transition[key]) for transition in data])
+                f.create_dataset(key, data = data_arr.astype(np.uint8), dtype='uint8')
+        print(f"Final dataset saved: {len(data)} transitions")
+    
+    print(f"\nDataset saved to {dataset_dir}")
+    print(f"Total number of dataset files: {id + 1}")
 
-    os.makedirs("./supervised/dataset", exist_ok=True)
-    with h5py.File(os.path.join('./supervised/dataset', f'dataset_{id}.h5'), 'w') as f:
-        for key in data[0].keys() : 
-            data_arr = np.stack([np.array(transition[key]) for transition in data])
-            f.create_dataset(key, data = data_arr.astype(np.int16), dtype='int16')

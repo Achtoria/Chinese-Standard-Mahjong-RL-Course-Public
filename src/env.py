@@ -108,14 +108,14 @@ class MahjongGBEnv(gym.Env):
                     raise Error(self.curPlayer)
                 self.isAboutKong = False
             elif self.state == 1:
-                # After Draw, prepare to Hu/Play/Gang/BuGang
+                # After Draw, prepare to Hu/Play/AnGang/BuGang
                 response = self.agents[self.curPlayer].action2response(action_np[self.curPlayer]).split()
                 if response[0] == 'Hu':
                     self._checkMahjong(self.curPlayer, isSelfDrawn = True, isAboutKong = self.isAboutKong)
                 elif response[0] == 'Play':
                     self.hands[self.curPlayer].append(self.curTile)
                     self._discard(self.curPlayer, response[1])
-                elif response[0] == 'Gang' and not self.myWallLast and not self.wallLast:
+                elif response[0] == 'AnGang' and not self.myWallLast and not self.wallLast:
                     self._concealedKong(self.curPlayer, response[1])
                 elif response[0] == 'BuGang' and not self.myWallLast and not self.wallLast:
                     self._promoteKong(self.curPlayer, response[1])

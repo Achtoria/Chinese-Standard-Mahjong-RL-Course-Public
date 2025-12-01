@@ -17,6 +17,7 @@ wandb
 outputs
 reference
 data_local
+data
 .vscode
 _wandb
 
@@ -164,3 +165,7 @@ _test
 *.pth
 *.pt
 *.h5
+
+# Supervised learning data files
+supervised/data/
+supervised/dataset/

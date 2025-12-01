@@ -318,7 +318,7 @@ class FeatureAgent(MahjongGBAgent):
     Pass
     Hu
     Play XX
-    Chi XX
+    Chi X Y: X 为被吃掉的牌, Y 为中间牌
     Peng
     Gang
     (An)Gang XX
