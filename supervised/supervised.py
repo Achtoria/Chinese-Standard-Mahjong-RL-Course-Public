@@ -108,14 +108,11 @@ def train(model, device, num_gpus=1):
         wandb.log({'train_accuracy': train_acc, 'epoch': epoch}, step=global_step)
         with torch.no_grad():
             (allcpdict, allpdict) = (0, 0)
-            (Sloss, Spolicy_loss, Svalue_loss, Sentropy_loss, cnt) = (0, 0, 0, 0, 0)
+            (Sloss, Spolicy_loss, Svalue_loss, Sentropy, cnt) = (0, 0, 0, 0, 0)
             with tqdm.tqdm(validloader, desc=f"Valid Accuracy epoch {epoch}", leave=False) as tepoch:
                 for (i, data) in enumerate(tepoch, 0):
-                    obs, action_mask, value, labels, done = data
-                    value = value.to(device)
-                    labels = labels.to(device)
-                    done = done.to(device)
-                    value_pred, logits = model(obs.to(device), action_mask.to(device))
+                    obs, action_mask, value, labels, done = [d.to(device) for d in data]
+                    value_pred, logits = model(obs, action_mask)
                     dist = torch.distributions.Categorical(logits=logits)
                     entropy = torch.mean(dist.entropy())
                     

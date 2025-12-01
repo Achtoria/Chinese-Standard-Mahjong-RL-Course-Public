@@ -14,7 +14,7 @@ class Flatten(nn.Module):
 
 
 class Policy(nn.Module):
-    def __init__(self, obs_shape, action_space, base=None, base_kwargs=None):
+    def __init__(self, obs_shape, action_space, base=None, base_kwargs=None, temp_start=1.5, temp_decay_steps=100):
         super(Policy, self).__init__()
         if base_kwargs is None:
             base_kwargs = {}
@@ -23,10 +23,21 @@ class Policy(nn.Module):
 
         self.base = base(obs_shape[0], action_space.n, **base_kwargs)
         self.dist = lambda logits: Categorical(logits=logits)
+        self.temp_start = temp_start
+        self.temp_decay_steps = temp_decay_steps
+        self.temp = temp_start
+        self.step = 0
+
+    def update_temp(self):
+        self.step += 1
+        if self.step > self.temp_decay_steps:
+            self.temp = 1.0
+        else:
+            self.temp = self.temp_start + (1.0 - self.temp_start) * self.step / self.temp_decay_steps
 
     def act(self, inputs, deterministic=False, action_mask=None):
-        value, actor_features = self.base(inputs, action_mask)
-        dist = self.dist(actor_features)
+        value, actor_logits = self.base(inputs, action_mask)
+        dist = self.dist(actor_logits / self.temp)
 
         if deterministic:
             action = dist.mode
@@ -42,7 +53,7 @@ class Policy(nn.Module):
 
     def forward(self, inputs, action, action_mask=None):
         value, actor_logits = self.base(inputs, action_mask)
-        dist = self.dist(actor_logits)
+        dist = self.dist(actor_logits / self.temp)
         if action.shape[-1] == 1 : 
             action = action.squeeze(-1)
         action_log_probs = dist.log_prob(action)

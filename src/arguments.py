@@ -57,8 +57,13 @@ def get_args():
     parser.add_argument(
         '--temperature-start',
         type=float, 
-        default=2.0, 
-        help='start temperature (default: 2.0)')
+        default=1.5, 
+        help='start temperature (default: 1.5)')
+    parser.add_argument(
+        '--temperature-decay-steps',
+        type=int,
+        default=100,
+        help='number of steps to decay temperature (default: 100)')
     parser.add_argument(
         '--max-grad-norm',
         type=float,

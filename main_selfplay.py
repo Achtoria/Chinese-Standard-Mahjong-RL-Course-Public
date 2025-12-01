@@ -85,10 +85,14 @@ def main():
     actor_critic = Policy(
         envs.observation_space["observation"].shape[1:],
         envs.action_space,
+        temp_start=args.temperature_start,
+        temp_decay_steps=args.temperature_decay_steps,
     )
     expert = Policy(
         envs.observation_space["observation"].shape[1:],
         envs.action_space, 
+        temp_start=1.0, # stable temperature for expert policy
+        temp_decay_steps=0, 
     )
     if args.ckpt_start_path is not None:
         state_dict = torch.load(args.ckpt_start_path)
@@ -185,6 +189,8 @@ def main():
             "Training/Total Timesteps": total_num_steps,
             'Training/KL Coef': agent.kl_coef,
             'Training/KL Target': agent.kl_target,
+            'Training/LR': agent.lr_scheduler.get_last_lr()[0],
+            'Training/Temperature': actor_critic.temp,
             'Loss/Policy Loss': action_loss,
             'Loss/Value Loss': value_loss,
             'Loss/dist_entropy': dist_entropy,
@@ -217,6 +223,7 @@ def main():
                 torch.save(actor_critic.base.state_dict(), 
                         os.path.join(save_path, f"{args.env_name}_{iteration}_{avg_win_rate:.2f}_{avg_reward:.2f}.pt"))
 
+        actor_critic.update_temp()
         wandb.log(log_dict, step=total_num_steps)
 
     wandb.finish()
