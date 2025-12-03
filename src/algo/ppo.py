@@ -3,6 +3,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
 from transformers import get_cosine_schedule_with_warmup
+from tqdm import tqdm
 
 
 class PPO():
@@ -69,7 +70,8 @@ class PPO():
         dist_entropy_epoch = 0
         kl_loss_epoch = 0
 
-        for e in range(self.ppo_epoch):
+        # PPO training phase: iterate over epochs with progress bar
+        for e in tqdm(range(self.ppo_epoch), desc="PPO Epochs", leave=False, unit="epoch"):
             data_generator = rollouts.feed_forward_generator(advantages, self.num_mini_batch)
 
             for sample in data_generator:

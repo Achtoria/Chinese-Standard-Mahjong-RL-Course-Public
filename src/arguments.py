@@ -63,7 +63,7 @@ def get_args():
         '--temperature-decay-steps',
         type=int,
         default=100,
-        help='number of steps to decay temperature (default: 100)')
+        help='number of ppo iterations to decay temperature (default: 100)')
     parser.add_argument(
         '--max-grad-norm',
         type=float,
@@ -114,7 +114,7 @@ def get_args():
     parser.add_argument(
         '--eval-interval',
         type=int,
-        default=10000000,
+        default=20000000,
         help='eval interval, one eval per n total timesteps (default: 1000000)')
     parser.add_argument(
         '--eval-episodes',

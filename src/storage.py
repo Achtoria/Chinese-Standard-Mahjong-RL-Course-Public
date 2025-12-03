@@ -115,7 +115,7 @@ class RolloutStorage(object):
             )
             mini_batch_size = batch_size // num_mini_batch
         
-        print(f"feed_forward_generator: batch_size: {batch_size}, num_mini_batch: {num_mini_batch}, mini_batch_size: {mini_batch_size}")
+        # print(f"feed_forward_generator: batch_size: {batch_size}, num_mini_batch: {num_mini_batch}, mini_batch_size: {mini_batch_size}")
         sampler = BatchSampler(
             SubsetRandomSampler(range(batch_size)),
             mini_batch_size,

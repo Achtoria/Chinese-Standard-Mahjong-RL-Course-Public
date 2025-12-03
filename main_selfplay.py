@@ -146,10 +146,10 @@ def main():
 
             obs, reward, done, infos = envs.step(action_per_envs)
 
-            if step % 100 == 0:
-                for i, done_ in enumerate(done) : 
-                    if done_ : 
-                        print(step, reward[i])
+            # if step % 100 == 0:
+            #     for i, done_ in enumerate(done) : 
+            #         if done_ : 
+            #             print(step, reward[i])
 
             # If done then clean the history of observations.
             masks = torch.tensor(
