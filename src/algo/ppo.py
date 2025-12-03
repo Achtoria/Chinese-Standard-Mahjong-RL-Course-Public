@@ -42,7 +42,7 @@ class PPO():
         self.kl_coef = kl_coef
         self.kl_coef_upper = 10.0
         self.kl_coef_lower = 0.01
-        self.kl_target = self.kl_target_start
+        self.kl_target = kl_target_start
         self.kl_target_start = kl_target_start
         self.kl_target_end = kl_target_end
 

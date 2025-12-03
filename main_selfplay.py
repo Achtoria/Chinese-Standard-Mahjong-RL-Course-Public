@@ -134,7 +134,9 @@ def main():
     )
     evaluator = Evaluator(envs_eval, model_pool, sample_device)
     for iteration in tqdm(range(num_updates), desc="Training Progress"):
-        for step in range(args.num_steps):
+        log_dict = {}
+        # Rollout phase: collect experience with progress bar
+        for step in tqdm(range(args.num_steps), desc=f"Sampling (Iter {iteration})", leave=False, unit="steps"):
             # Sample actions
             with torch.no_grad():
                 value, action, action_log_prob = actor_critic.act(

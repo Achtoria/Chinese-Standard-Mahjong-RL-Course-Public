@@ -4,6 +4,7 @@ import random
 import copy
 from collections import defaultdict
 from src.model import Policy
+from tqdm import tqdm
 
 
 class ModelPool:
@@ -169,6 +170,9 @@ class Evaluator:
             for player_idx in range(num_baseline_players, 4)
         ]
 
+        # Create progress bar for evaluation
+        pbar = tqdm(total=num_episodes, desc=f"Evaluating ({num_baseline_players} baseline players)", unit="episodes")
+        
         while len(results) < num_episodes:
             num_envs = obs["observation"].shape[0]
             actions = np.zeros((num_envs, 4), dtype=np.uint8)
@@ -263,6 +267,8 @@ class Evaluator:
                             
                             for baseline_idx in range(num_baseline_players):
                                 baseline_reward = baseline_rewards[baseline_idx]
+                                # print(f"env_idx: {env_idx}, baseline_idx: {baseline_idx}")
+                                # print(f"baseline_model_indices[env_idx][baseline_idx]: {baseline_model_indices[env_idx][baseline_idx]}")
                                 baseline_elo = self.base_model_pool.elos[baseline_model_indices[env_idx][baseline_idx]]
                                 
                                 # Calculate score based on reward difference
@@ -295,10 +301,20 @@ class Evaluator:
                         'elo': self.eval_elo  # Current ELO (updated every interval)
                     })
                     
+                    # Update progress bar
+                    pbar.update(1)
+                    pbar.set_postfix({
+                        'win_rate': f"{sum(r['win'] for r in results) / len(results):.2%}",
+                        'avg_reward': f"{np.mean([r['reward'] for r in results]):.2f}",
+                        'elo': f"{self.eval_elo:.0f}"
+                    })
+                    
                     episode_steps[env_idx] = 0
-                    baseline_model_indices.pop(env_idx, None)
                 else:
                     episode_steps[env_idx] += 1
+        
+        # Close progress bar
+        pbar.close()
         
         # Update ELO with any remaining accumulated updates
         if accumulated_elo_updates:
