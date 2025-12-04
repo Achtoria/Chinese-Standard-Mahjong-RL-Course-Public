@@ -8,7 +8,11 @@ def get_args():
     parser.add_argument(
         '--algo', default='ppo', help='algorithm to use: ppo')
     parser.add_argument(
-        '--lr', type=float, default=1e-4, help='learning rate (default: 1e-4)')
+        '--backbone-lr', type=float, default=1e-4, help='learning rate for backbone (default: 1e-4)')
+    parser.add_argument(
+        '--actor-lr', type=float, default=1e-4, help='learning rate for actor head (default: 1e-4)')
+    parser.add_argument(
+        '--critic-lr', type=float, default=1e-4, help='learning rate for critic head (default: 1e-4)')
     parser.add_argument(
         '--eps',
         type=float,

@@ -116,6 +116,18 @@ class ResnetBase(nn.Module):
 
         self.train()
 
+    @property
+    def backbone_parameters(self):
+        return self._convs.parameters()
+    
+    @property
+    def actor_head_parameters(self):
+        return self._logits.parameters()
+    
+    @property
+    def critic_head_parameters(self):
+        return self._value_branch.parameters()
+
     def forward(self, inputs, action_mask):
         inputs = inputs.float()
         x = self._convs(inputs)

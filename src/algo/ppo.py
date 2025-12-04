@@ -20,7 +20,9 @@ class PPO():
         kl_coef=0.1, 
         kl_target_start=0.005,
         kl_target_end=0.05,
-        lr=None,
+        backbone_lr=None,
+        actor_lr=None,
+        critic_lr=None,
         eps=None,
         max_grad_norm=None,
         use_clipped_value_loss=True, 
@@ -29,6 +31,9 @@ class PPO():
     ):
         self.actor_critic = actor_critic
         self.expert = expert
+        # Freeze expert parameters
+        for param in self.expert.parameters():
+            param.requires_grad = False
         self.device_ids = device_ids
         if self.device_ids is not None:
             self.actor_critic = torch.nn.DataParallel(self.actor_critic, device_ids=self.device_ids)
@@ -52,13 +57,36 @@ class PPO():
         
         self.warmup_steps = warmup_steps
         self.iterations = 0
-        self.optimizer = optim.Adam(actor_critic.parameters(), lr=lr, eps=eps)
+        self.backbone_lr = backbone_lr
+        self.actor_lr = actor_lr
+        self.critic_lr = critic_lr
+        self.optimizer = optim.Adam(self.get_grouped_parameters(actor_critic))
         self.total_steps = ppo_epoch * num_mini_batch * num_iterations
         self.lr_scheduler = get_cosine_schedule_with_warmup(
             self.optimizer, 
             num_warmup_steps=warmup_steps, 
             num_training_steps=self.total_steps
         )
+        self.freeze_non_critic_parameters()
+        
+    def unfreeze_non_critic_parameters(self):
+        for param in self.actor_critic.base.backbone_parameters:
+            param.requires_grad = True
+        for param in self.actor_critic.base.actor_head_parameters:
+            param.requires_grad = True
+
+    def freeze_non_critic_parameters(self):
+        for param in self.actor_critic.base.backbone_parameters:
+            param.requires_grad = False
+        for param in self.actor_critic.base.actor_head_parameters:
+            param.requires_grad = False
+
+    def get_grouped_parameters(self, model):
+        return [
+            {'params': model.base.backbone_parameters, 'lr': self.backbone_lr},
+            {'params': model.base.actor_head_parameters, 'lr': self.actor_lr},
+            {'params': model.base.critic_head_parameters, 'lr': self.critic_lr},
+        ]
 
     def update(self, rollouts):
         advantages = rollouts.returns[:-1] - rollouts.value_preds[:-1]
@@ -108,9 +136,11 @@ class PPO():
                 expert_dist = self.expert.module.dist(actor_expert_logits)
                 kl_loss = torch.distributions.kl.kl_divergence(actor_dist, expert_dist).mean() 
 
-                self.optimizer.zero_grad()
+                self.optimizer.zero_grad(set_to_none=True)
                 dist_entropy = dist_entropy.mean()
                 loss = value_loss * self.value_loss_coef - dist_entropy * self.entropy_coef + kl_loss * self.kl_coef
+                if self.iterations == self.warmup_steps:
+                    self.unfreeze_non_critic_parameters()
                 if self.iterations >= self.warmup_steps:
                     loss += action_loss
                 loss.backward()
