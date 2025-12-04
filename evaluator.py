@@ -156,7 +156,7 @@ class Evaluator:
                         reward_b = model_rewards[model_id_b]
                         
                         # Convert reward difference to match outcome (0 to 1)
-                        scale_factor = 0.2
+                        scale_factor = 1.0
                         score_diff = reward_a - reward_b
                         match_score_a = 1.0 / (1.0 + np.exp(-scale_factor * score_diff))
                         match_score_b = 1.0 - match_score_a

@@ -18,6 +18,8 @@ class PPO():
         num_iterations,
         value_loss_coef,
         entropy_coef,
+        entropy_target,
+        entropy_coef_alpha,
         kl_coef=0.1, 
         kl_target_start=0.005,
         kl_target_end=0.05,
@@ -46,8 +48,10 @@ class PPO():
 
         self.value_loss_coef = value_loss_coef
         self.entropy_coef = entropy_coef
+        self.entropy_target = entropy_target
+        self.entropy_coef_alpha = entropy_coef_alpha
         self.kl_coef = kl_coef
-        self.kl_coef_upper = 10.0
+        self.kl_coef_upper = 100.0
         self.kl_coef_lower = 0.01
         self.kl_target = kl_target_start
         self.kl_target_start = kl_target_start
@@ -97,16 +101,34 @@ class PPO():
             {'params': model.base.critic_head_parameters, 'lr': self.critic_lr},
         ]
 
+    def get_normalized_advantages(self, returns, value_preds, action_masks):
+        advantages = returns - value_preds
+        advantages_flatten = advantages.view(-1, advantages.shape[-1])
+        action_masks_flatten = action_masks.view(-1, action_masks.shape[-1])
+        active_num_actions = action_masks_flatten.sum(dim=-1)
+        # only consider the advantages of the actions that are active
+        # for those actions that are not active, the advantages are nearly zero
+        # it will pollute the normalization
+        mean = advantages_flatten[active_num_actions > 1].mean()
+        std = advantages_flatten[active_num_actions > 1].std()
+        print(f"Advantages mean: {mean}, std: {std}!!!!!!!!!!!!")
+        advantages = (advantages - mean) / (std + 1e-5)
+        return advantages
+        
+
     def update(self, rollouts):
-        advantages = rollouts.returns[:-1] - rollouts.value_preds[:-1]
-        advantages = (advantages - advantages.mean()) / (
-            advantages.std() + 1e-5)
+        advantages = self.get_normalized_advantages(
+            rollouts.returns[:-1], 
+            rollouts.value_preds[:-1], 
+            rollouts.action_masks[:-1]
+        )
 
         value_loss_epoch = 0
         action_loss_epoch = 0
         dist_entropy_epoch = 0
         kl_loss_epoch = 0
         kl_loss_list = []
+        entropy_loss_list = []
 
         # PPO training phase: iterate over epochs with progress bar
         for e in tqdm(range(self.ppo_epoch), desc="PPO Epochs", leave=False, unit="epoch"):
@@ -118,7 +140,7 @@ class PPO():
                         adv_targ = sample
 
                 # Figure out the steps that the agent can not act
-                valid_action_batch = (action_masks_batch[:, -1] == 0)
+                valid_action_batch = action_masks_batch.sum(dim=-1, keepdim=True) > 1 # [B, 1]
                 num_valid_batchs = valid_action_batch.sum()
                 # Reshape to do in a single forward pass for all steps
                 values, action_log_probs, actor_logits, dist_entropy = self.actor_critic(
@@ -129,10 +151,10 @@ class PPO():
                         obs_batch, actions_batch, action_masks_batch
                     ) 
 
-                ratio = torch.exp(action_log_probs - old_action_log_probs_batch) 
+                ratio = torch.exp(action_log_probs - old_action_log_probs_batch) # [B, 1]
                 surr1 = ratio * adv_targ # [B, 1]
                 surr2 = torch.clamp(ratio, 1.0 - self.clip_param, 1.0 + self.clip_param) * adv_targ # [B, 1]
-                action_loss = -(torch.min(surr1, surr2) * valid_action_batch).sum() / num_valid_batchs
+                action_loss = -(torch.min(surr1, surr2) * valid_action_batch).sum() / (num_valid_batchs + 1e-5)
 
                 if self.use_clipped_value_loss:
                     value_pred_clipped = value_preds_batch + \
@@ -143,12 +165,18 @@ class PPO():
                 else:
                     value_loss = 0.5 * (return_batch - values).pow(2).mean()
                 
-                actor_dist = self.actor_critic.module.dist(actor_logits)
-                expert_dist = self.expert.module.dist(actor_expert_logits)
-                kl_loss = torch.distributions.kl.kl_divergence(actor_dist, expert_dist).mean() 
+                if isinstance(self.actor_critic, torch.nn.DataParallel):
+                    actor_dist = self.actor_critic.module.dist(actor_logits)
+                    expert_dist = self.expert.module.dist(actor_expert_logits)
+                else: 
+                    actor_dist = self.actor_critic.dist(actor_logits)
+                    expert_dist = self.expert.dist(actor_expert_logits)
+                kl_loss = torch.distributions.kl.kl_divergence(actor_dist, expert_dist).unsqueeze(-1) # [B, 1]
+                kl_loss = (kl_loss * valid_action_batch).sum() / (num_valid_batchs + 1e-5)
 
                 self.optimizer.zero_grad(set_to_none=True)
-                dist_entropy = dist_entropy.mean()
+                dist_entropy = dist_entropy.unsqueeze(-1) # [B, 1]
+                dist_entropy = (dist_entropy * valid_action_batch).sum() / (num_valid_batchs + 1e-5)
                 loss = action_loss + value_loss * self.value_loss_coef - dist_entropy * self.entropy_coef + kl_loss * self.kl_coef
                 # if self.iterations == self.warmup_steps:
                 #     self.unfreeze_non_critic_parameters()
@@ -161,6 +189,7 @@ class PPO():
                 self.iterations += 1
                 self.kl_target = self.kl_target_start + (self.kl_target_end - self.kl_target_start) * self.iterations / self.total_steps
                 kl_loss_list.append(kl_loss.item())
+                entropy_loss_list.append(dist_entropy.item())
 
                 value_loss_epoch += value_loss.item()
                 action_loss_epoch += action_loss.item()
@@ -173,6 +202,8 @@ class PPO():
             self.kl_coef = min(self.kl_coef * 2, self.kl_coef_upper)
         elif average_kl_loss < self.kl_target / 1.5:
             self.kl_coef = max(self.kl_coef / 2, self.kl_coef_lower)
+        average_entropy_loss = np.mean(entropy_loss_list)
+        self.entropy_coef += self.entropy_coef_alpha * (self.entropy_target - average_entropy_loss)
 
         num_updates = self.ppo_epoch * self.num_mini_batch
 

@@ -36,8 +36,18 @@ def get_args():
     parser.add_argument(
         '--entropy-coef',
         type=float,
-        default=0.01,
-        help='entropy term coefficient (default: 0.01)')
+        default=0.1,
+        help='entropy term coefficient (default: 0.1)')
+    parser.add_argument(
+        '--entropy-target',
+        type=float,
+        default=0.4,
+        help='entropy target (default: 0.4)')
+    parser.add_argument(
+        '--entropy-coef-alpha', 
+        type=float,
+        default=1.0,
+        help='entropy coef update constant (default: 1.0)')
     parser.add_argument(
         '--value-loss-coef',
         type=float,

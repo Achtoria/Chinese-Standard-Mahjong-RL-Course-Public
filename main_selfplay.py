@@ -326,6 +326,8 @@ def main():
         num_updates,
         args.value_loss_coef,
         args.entropy_coef,
+        args.entropy_target,
+        args.entropy_coef_alpha,
         kl_coef=args.kl_coef,
         kl_target_start=args.kl_target_start,
         kl_target_end=args.kl_target_end,
