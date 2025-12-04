@@ -249,6 +249,7 @@ def main():
 
     torch.set_num_threads(1)
     sample_device = torch.device(args.sample_device)
+    eval_device = torch.device(args.eval_device)
     train_device_ids = None 
     if args.train_device_ids is not None:
         train_device_ids = args.train_device_ids.split(',')
@@ -342,9 +343,9 @@ def main():
         initial_checkpoint_path,
         envs.observation_space["observation"].shape[1:],
         envs.action_space,
-        sample_device
+        eval_device
     )
-    evaluator = Evaluator(envs_eval, model_pool, sample_device)
+    evaluator = Evaluator(envs_eval, model_pool, eval_device)
     
     # Create thread pool executor for async evaluation
     eval_executor = ThreadPoolExecutor(max_workers=1)

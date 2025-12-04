@@ -117,6 +117,11 @@ def get_args():
         default=20000000,
         help='eval interval, one eval per n total timesteps (default: 1000000)')
     parser.add_argument(
+        '--base-model-interval',
+        type=int,
+        default=100000000,
+        help='base model interval, one base model per n total timesteps (default: 100000000)')
+    parser.add_argument(
         '--eval-episodes',
         type=int,
         default=20000,
