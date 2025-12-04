@@ -1,6 +1,8 @@
 import os
 from datetime import datetime
 import time
+from concurrent.futures import ThreadPoolExecutor
+import copy
 
 import numpy as np
 import torch
@@ -27,6 +29,213 @@ def flatten_multiplayers(x):
         x = torch.from_numpy(x)
     num_envs, num_players, *shape = x.shape
     return x.view(num_envs * num_players, *shape)
+
+
+def check_and_process_eval_results(pending_eval_future, model_pool, save_path, args, log_dict, num_updates):
+    """
+    Check if async evaluation is complete and process results.
+    
+    Args:
+        pending_eval_future: Future object from async evaluation
+        model_pool: ModelPool instance
+        save_path: Directory path for saving models
+        args: Training arguments
+        log_dict: Dictionary to update with evaluation results
+        num_updates: Total number of training iterations
+    
+    Returns:
+        pending_eval_future: None if processed, otherwise the original future
+    """
+    if pending_eval_future is None or not pending_eval_future.done():
+        return pending_eval_future
+    
+    try:
+        eval_results, eval_elo, eval_iteration = pending_eval_future.result()
+        
+        print(f"\nEvaluation completed for iteration {eval_iteration}")
+        print(f"Eval ELO: {eval_elo:.2f}")
+        
+        # Update log_dict with eval results
+        log_dict.update(eval_results)
+        max_pool_elo = model_pool.get_max_elo()
+        
+        # Check if we should add model to pool
+        should_add = (
+            eval_elo > max_pool_elo or 
+            eval_iteration % (args.base_model_interval // args.total_steps_per_iteration) == 0
+        )
+        
+        if should_add:
+            checkpoint_path = os.path.join(
+                save_path, 
+                f"model_pool_{eval_iteration}_{eval_elo:.0f}.pt"
+            )
+            # The checkpoint was already saved, just add to pool
+            if os.path.exists(checkpoint_path):
+                model_id = model_pool.add_model(checkpoint_path, eval_elo)
+                print(f"Added model to pool with ELO {eval_elo:.2f} (pool max: {max_pool_elo:.2f})")
+        
+        # Log model pool statistics (after potentially adding new model)
+        log_dict['ModelPool/size'] = len(model_pool.checkpoint_paths)
+        log_dict['ModelPool/max_elo'] = model_pool.get_max_elo()
+        log_dict['ModelPool/avg_elo'] = model_pool.get_avg_elo()
+        
+        # Log ELO scores for all models in the pool
+        for model_idx in range(len(model_pool.checkpoint_paths)):
+            log_dict[f'ModelPool/model_{model_idx}_elo'] = model_pool.elos[model_idx]
+        
+        # Save checkpoint if needed
+        should_save = (
+            eval_iteration % (args.save_interval // args.total_steps_per_iteration) == 0 or
+            eval_iteration == num_updates - 1
+        )
+        
+        if should_save and args.save_dir != "":
+            avg_win_rate = eval_results.get('Eval/avg_win_rate', 0.0)
+            avg_reward = eval_results.get('Eval/avg_reward', 0.0)
+            final_checkpoint_path = os.path.join(
+                save_path, 
+                f"{args.env_name}_{eval_iteration}_{avg_win_rate:.2f}_{avg_reward:.2f}.pt"
+            )
+            eval_checkpoint_path = os.path.join(save_path, f'eval_temp_{eval_iteration}.pt')
+            if os.path.exists(eval_checkpoint_path):
+                os.rename(eval_checkpoint_path, final_checkpoint_path)
+        
+        return None  # Clear the future
+        
+    except Exception as e:
+        print(f"Evaluation failed: {e}")
+        import traceback
+        traceback.print_exc()
+        return None
+
+
+def start_async_evaluation(actor_critic, evaluator, envs, save_path, iteration, args, eval_executor):
+    """
+    Start async evaluation if no evaluation is running.
+    
+    Args:
+        actor_critic: Current actor-critic model
+        evaluator: Evaluator instance
+        envs: Environment (for getting observation/action space)
+        save_path: Path to save checkpoints
+        iteration: Current iteration number
+        args: Arguments
+        eval_executor: ThreadPoolExecutor for async execution
+    
+    Returns:
+        tuple: (pending_eval_future, pending_eval_iteration)
+    """
+    # Save current model snapshot for evaluation
+    eval_checkpoint_path = os.path.join(save_path, f'eval_temp_{iteration}.pt')
+    torch.save(actor_critic.base.state_dict(), eval_checkpoint_path)
+    
+    # Define async evaluation function
+    def evaluate_async(checkpoint_path, eval_iteration, eval_device, observation_space, action_space, 
+                      temperature_start, temperature_decay_steps, num_episodes):
+        # Create a new model instance and load checkpoint
+        eval_model = Policy(
+            observation_space,
+            action_space,
+            temp_start=temperature_start,
+            temp_decay_steps=temperature_decay_steps,
+        )
+        state_dict = torch.load(checkpoint_path, map_location='cpu')
+        eval_model.base.load_state_dict(state_dict)
+        eval_model.to(eval_device)
+        eval_model.eval()
+        
+        # Run evaluation
+        evaluator.fit_from_model(eval_model, eval_device)
+        eval_results = evaluator.evaluate(num_episodes)
+        eval_elo = eval_results.get('Eval/elo', 0.0)
+        
+        return eval_results, eval_elo, eval_iteration
+    
+    # Submit evaluation task
+    future = eval_executor.submit(
+        evaluate_async, 
+        eval_checkpoint_path, 
+        iteration,
+        torch.device(args.eval_device),
+        envs.observation_space["observation"].shape[1:],
+        envs.action_space,
+        args.temperature_start,
+        args.temperature_decay_steps,
+        args.eval_episodes
+    )
+    
+    print(f"\nStarted async evaluation for iteration {iteration}")
+    return future, iteration
+
+
+def wait_for_final_evaluation(pending_eval_future, model_pool, save_path, args):
+    """
+    Wait for the final evaluation to complete and process results.
+    
+    Args:
+        pending_eval_future: Future object from async evaluation
+        model_pool: ModelPool instance
+        save_path: Directory path for saving models
+        args: Training arguments
+    """
+    if pending_eval_future is None:
+        return
+    
+    print("\nWaiting for final evaluation to complete...")
+    try:
+        eval_results, eval_elo, eval_iteration = pending_eval_future.result()
+        
+        print(f"Final evaluation completed for iteration {eval_iteration}")
+        print(f"Final Eval ELO: {eval_elo:.2f}")
+        
+        # Log final results
+        final_log_dict = {}
+        final_log_dict.update(eval_results)
+        max_pool_elo = model_pool.get_max_elo()
+        
+        # Check if we should add model to pool
+        should_add = (
+            eval_elo > max_pool_elo or 
+            eval_iteration % (args.base_model_interval // args.total_steps_per_iteration) == 0
+        )
+        
+        if should_add:
+            checkpoint_path = os.path.join(
+                save_path, 
+                f"model_pool_{eval_iteration}_{eval_elo:.0f}.pt"
+            )
+            if os.path.exists(checkpoint_path):
+                model_id = model_pool.add_model(checkpoint_path, eval_elo)
+                print(f"Added final model to pool with ELO {eval_elo:.2f} (pool max: {max_pool_elo:.2f})")
+        
+        # Log final model pool statistics
+        final_log_dict['ModelPool/size'] = len(model_pool.checkpoint_paths)
+        final_log_dict['ModelPool/max_elo'] = model_pool.get_max_elo()
+        final_log_dict['ModelPool/avg_elo'] = model_pool.get_avg_elo()
+        
+        # Log ELO scores for all models
+        for model_idx in range(len(model_pool.checkpoint_paths)):
+            final_log_dict[f'ModelPool/model_{model_idx}_elo'] = model_pool.elos[model_idx]
+        
+        wandb.log(final_log_dict, step=(eval_iteration + 1) * args.total_steps_per_iteration)
+        
+        # Save final checkpoint if needed
+        if args.save_dir != "":
+            avg_win_rate = eval_results.get('Eval/avg_win_rate', 0.0)
+            avg_reward = eval_results.get('Eval/avg_reward', 0.0)
+            final_checkpoint_path = os.path.join(
+                save_path, 
+                f"{args.env_name}_final_{avg_win_rate:.2f}_{avg_reward:.2f}.pt"
+            )
+            eval_checkpoint_path = os.path.join(save_path, f'eval_temp_{eval_iteration}.pt')
+            if os.path.exists(eval_checkpoint_path):
+                os.rename(eval_checkpoint_path, final_checkpoint_path)
+                
+    except Exception as e:
+        print(f"Final evaluation failed: {e}")
+        import traceback
+        traceback.print_exc()
 
 def main():
     args = get_args()
@@ -80,7 +289,10 @@ def main():
     )    
 
     start = time.time()
-    num_updates = int(args.num_env_steps) // args.num_steps // args.num_processes // 4
+    
+    # Calculate frequently used values
+    args.total_steps_per_iteration = args.num_steps * args.num_processes * 4
+    num_updates = int(args.num_env_steps) // args.total_steps_per_iteration
     
     actor_critic = Policy(
         envs.observation_space["observation"].shape[1:],
@@ -133,8 +345,20 @@ def main():
         sample_device
     )
     evaluator = Evaluator(envs_eval, model_pool, sample_device)
+    
+    # Create thread pool executor for async evaluation
+    eval_executor = ThreadPoolExecutor(max_workers=1)
+    pending_eval_future = None
+    pending_eval_iteration = None
+    
     for iteration in tqdm(range(num_updates), desc="Training Progress"):
         log_dict = {}
+        
+        # Check and process completed evaluation results
+        pending_eval_future = check_and_process_eval_results(
+            pending_eval_future, model_pool, save_path, args, log_dict, num_updates
+        )
+        
         # Rollout phase: collect experience with progress bar
         for step in tqdm(range(args.num_steps), desc=f"Sampling (Iter {iteration})", leave=False, unit="steps"):
             # Sample actions
@@ -183,9 +407,9 @@ def main():
 
         rollouts.after_update()
 
-        total_num_steps = (iteration + 1) * args.num_processes * args.num_steps * 4
+        total_num_steps = (iteration + 1) * args.total_steps_per_iteration
         end = time.time()
-        log_dict = {
+        log_dict.update({
             "Training/FPS": int(total_num_steps / (end - start)),
             "Training/Updates": iteration,
             "Training/Total Timesteps": total_num_steps,
@@ -197,36 +421,23 @@ def main():
             'Loss/Value Loss': value_loss,
             'Loss/dist_entropy': dist_entropy,
             'Loss/kl_loss': kl_loss,
-        }
-        if iteration % (args.eval_interval // args.num_processes // args.num_steps // 4) == 0:
-            evaluator.fit_from_model(actor_critic, sample_device)
-            eval_results = evaluator.evaluate(args.eval_episodes)
-            log_dict.update(eval_results)
-            
-            eval_elo = eval_results.get('Eval/elo', 0.0)
-            max_pool_elo = model_pool.get_max_elo()
-            
-            if eval_elo > max_pool_elo:
-                checkpoint_path = os.path.join(
-                    save_path, 
-                    f"model_pool_{iteration}_{eval_elo:.0f}.pt"
-                )
-                torch.save(actor_critic.base.state_dict(), checkpoint_path)
-                model_id = model_pool.add_model(checkpoint_path, eval_elo)
-                log_dict['ModelPool/size'] = len(model_pool.checkpoint_paths)
-                log_dict['ModelPool/max_elo'] = model_pool.get_max_elo()
-                log_dict['ModelPool/avg_elo'] = model_pool.get_avg_elo()
-                print(f"Added model to pool with ELO {eval_elo:.2f} (pool max: {max_pool_elo:.2f})")
-
-            if (iteration % (args.save_interval // args.num_processes // args.num_steps // 4) == 0 \
-                or iteration == num_updates - 1) and args.save_dir != "":
-                avg_win_rate = eval_results.get('Eval/avg_win_rate', 0.0)
-                avg_reward = eval_results.get('Eval/avg_reward', 0.0)
-                torch.save(actor_critic.base.state_dict(), 
-                        os.path.join(save_path, f"{args.env_name}_{iteration}_{avg_win_rate:.2f}_{avg_reward:.2f}.pt"))
+        })
+        
+        # Start async evaluation if it's time and no evaluation is running
+        if iteration % (args.eval_interval // args.total_steps_per_iteration) == 0 and pending_eval_future is None:
+            pending_eval_future, pending_eval_iteration = start_async_evaluation(
+                actor_critic, evaluator, envs, save_path, iteration, args, eval_executor
+            )
 
         actor_critic.update_temp()
         wandb.log(log_dict, step=total_num_steps)
+    
+    # Wait for final evaluation to complete and process results
+    wait_for_final_evaluation(pending_eval_future, model_pool, save_path, args)
+    
+    # Shutdown executor
+    eval_executor.shutdown(wait=True)
+    print("Evaluation executor shut down")
 
     wandb.finish()
 

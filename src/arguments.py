@@ -144,6 +144,10 @@ def get_args():
         default='cuda:0',
         help='device to use for training (default: cuda:0)')
     parser.add_argument(
+        '--eval-device',
+        default='cuda:0',
+        help='device to use for evaluation (default: cuda:0)')
+    parser.add_argument(
         '--train-device-ids',
         default=None,
         help='device ids to use for multi gpu training (e.g.: 0,1,2,3, default: None)')
