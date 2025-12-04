@@ -70,15 +70,23 @@ class PPO():
         self.freeze_non_critic_parameters()
         
     def unfreeze_non_critic_parameters(self):
-        for param in self.actor_critic.base.backbone_parameters:
+        if isinstance(self.actor_critic, torch.nn.DataParallel):
+            actor_critic = self.actor_critic.module
+        else:
+            actor_critic = self.actor_critic
+        for param in actor_critic.base.backbone_parameters:
             param.requires_grad = True
-        for param in self.actor_critic.base.actor_head_parameters:
+        for param in actor_critic.base.actor_head_parameters:
             param.requires_grad = True
-
+    
     def freeze_non_critic_parameters(self):
-        for param in self.actor_critic.base.backbone_parameters:
+        if isinstance(self.actor_critic, torch.nn.DataParallel):
+            actor_critic = self.actor_critic.module
+        else:
+            actor_critic = self.actor_critic
+        for param in actor_critic.base.backbone_parameters:
             param.requires_grad = False
-        for param in self.actor_critic.base.actor_head_parameters:
+        for param in actor_critic.base.actor_head_parameters:
             param.requires_grad = False
 
     def get_grouped_parameters(self, model):
