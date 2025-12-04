@@ -76,7 +76,7 @@ def get_args():
     parser.add_argument(
         '--warmup-steps',
         type=int,
-        default=2e3,
+        default=1e3,
         help='number of warmup steps (default: 2e3)')
     parser.add_argument(
         '--seed', type=int, default=1, help='random seed (default: 1)')

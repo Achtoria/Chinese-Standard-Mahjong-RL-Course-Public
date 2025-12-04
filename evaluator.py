@@ -362,7 +362,7 @@ class Evaluator:
                     
                     # Determine win/draw based on max eval reward vs max baseline reward
                     win = max_eval_reward > max_baseline_reward
-                    draw = abs(max_eval_reward - max_baseline_reward) < 1e-6 and max_eval_reward > 0
+                    draw = abs(max_eval_reward - max_baseline_reward) < 1e-6
                     
                     results.append({
                         'reward': avg_eval_reward,
@@ -377,6 +377,7 @@ class Evaluator:
                     # Update progress bar
                     pbar.update(1)
                     pbar.set_postfix({
+                        'draw_rate': f"{sum(r['draw'] for r in results) / len(results):.2%}",
                         'win_rate': f"{sum(r['win'] for r in results) / len(results):.2%}",
                         'avg_reward': f"{np.mean([r['reward'] for r in results]):.2f}",
                     })

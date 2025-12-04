@@ -64,6 +64,7 @@ class RandomSeatWrapper(gym.Wrapper):
             perm_seed = rng.randint(0, 2**31 - 1)
         
         # Generate a random permutation of [0, 1, 2, 3]
+        self.seed = perm_seed
         perm_rng = random.Random(perm_seed)
         self.permutation = list(range(4))
         perm_rng.shuffle(self.permutation)

@@ -1,3 +1,4 @@
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -67,7 +68,7 @@ class PPO():
             num_warmup_steps=warmup_steps, 
             num_training_steps=self.total_steps
         )
-        self.freeze_non_critic_parameters()
+        # self.freeze_non_critic_parameters()
         
     def unfreeze_non_critic_parameters(self):
         if isinstance(self.actor_critic, torch.nn.DataParallel):
@@ -78,7 +79,7 @@ class PPO():
             param.requires_grad = True
         for param in actor_critic.base.actor_head_parameters:
             param.requires_grad = True
-    
+
     def freeze_non_critic_parameters(self):
         if isinstance(self.actor_critic, torch.nn.DataParallel):
             actor_critic = self.actor_critic.module
@@ -105,6 +106,7 @@ class PPO():
         action_loss_epoch = 0
         dist_entropy_epoch = 0
         kl_loss_epoch = 0
+        kl_loss_list = []
 
         # PPO training phase: iterate over epochs with progress bar
         for e in tqdm(range(self.ppo_epoch), desc="PPO Epochs", leave=False, unit="epoch"):
@@ -122,9 +124,10 @@ class PPO():
                 values, action_log_probs, actor_logits, dist_entropy = self.actor_critic(
                     obs_batch, actions_batch, action_masks_batch
                 )
-                _, _, actor_expert_logits, _ = self.expert(
-                    obs_batch, actions_batch, action_masks_batch
-                ) 
+                with torch.no_grad():
+                    _, _, actor_expert_logits, _ = self.expert(
+                        obs_batch, actions_batch, action_masks_batch
+                    ) 
 
                 ratio = torch.exp(action_log_probs - old_action_log_probs_batch) 
                 surr1 = ratio * adv_targ # [B, 1]
@@ -146,27 +149,30 @@ class PPO():
 
                 self.optimizer.zero_grad(set_to_none=True)
                 dist_entropy = dist_entropy.mean()
-                loss = value_loss * self.value_loss_coef - dist_entropy * self.entropy_coef + kl_loss * self.kl_coef
-                if self.iterations == self.warmup_steps:
-                    self.unfreeze_non_critic_parameters()
-                if self.iterations >= self.warmup_steps:
-                    loss += action_loss
+                loss = action_loss + value_loss * self.value_loss_coef - dist_entropy * self.entropy_coef + kl_loss * self.kl_coef
+                # if self.iterations == self.warmup_steps:
+                #     self.unfreeze_non_critic_parameters()
+                # if self.iterations >= self.warmup_steps:
+                #     loss += action_loss
                 loss.backward()
                 nn.utils.clip_grad_norm_(self.actor_critic.parameters(), self.max_grad_norm)
                 self.optimizer.step()
                 self.lr_scheduler.step()
                 self.iterations += 1
                 self.kl_target = self.kl_target_start + (self.kl_target_end - self.kl_target_start) * self.iterations / self.total_steps
-                if kl_loss.item() > self.kl_target * 1.5: 
-                    self.kl_coef = min(self.kl_coef * 2, self.kl_coef_upper)
-                elif kl_loss.item() < self.kl_target / 1.5:
-                    self.kl_coef = max(self.kl_coef / 2, self.kl_coef_lower)
+                kl_loss_list.append(kl_loss.item())
 
                 value_loss_epoch += value_loss.item()
                 action_loss_epoch += action_loss.item()
                 dist_entropy_epoch += dist_entropy.item()
                 kl_loss_epoch += kl_loss.item()
 
+
+        average_kl_loss = np.mean(kl_loss_list)
+        if average_kl_loss > self.kl_target * 1.5: 
+            self.kl_coef = min(self.kl_coef * 2, self.kl_coef_upper)
+        elif average_kl_loss < self.kl_target / 1.5:
+            self.kl_coef = max(self.kl_coef / 2, self.kl_coef_lower)
 
         num_updates = self.ppo_epoch * self.num_mini_batch
 
