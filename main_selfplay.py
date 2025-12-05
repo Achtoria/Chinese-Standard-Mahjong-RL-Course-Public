@@ -418,6 +418,7 @@ def main():
             "Training/FPS": int(total_num_steps / (end - start)),
             "Training/Updates": iteration,
             "Training/Total Timesteps": total_num_steps,
+            'Training/Entropy Coef': agent.entropy_coef,
             'Training/KL Coef': agent.kl_coef,
             'Training/KL Target': agent.kl_target,
             'Training/LR': agent.lr_scheduler.get_last_lr()[0],

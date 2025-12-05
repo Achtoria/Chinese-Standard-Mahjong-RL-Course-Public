@@ -51,7 +51,7 @@ class PPO():
         self.entropy_target = entropy_target
         self.entropy_coef_alpha = entropy_coef_alpha
         self.kl_coef = kl_coef
-        self.kl_coef_upper = 100.0
+        self.kl_coef_upper = 1000.0
         self.kl_coef_lower = 0.01
         self.kl_target = kl_target_start
         self.kl_target_start = kl_target_start
@@ -141,6 +141,7 @@ class PPO():
 
                 # Figure out the steps that the agent can not act
                 valid_action_batch = action_masks_batch.sum(dim=-1, keepdim=True) > 1 # [B, 1]
+                valid_action_batch = valid_action_batch.float()
                 num_valid_batchs = valid_action_batch.sum()
                 # Reshape to do in a single forward pass for all steps
                 values, action_log_probs, actor_logits, dist_entropy = self.actor_critic(
@@ -204,6 +205,7 @@ class PPO():
             self.kl_coef = max(self.kl_coef / 2, self.kl_coef_lower)
         average_entropy_loss = np.mean(entropy_loss_list)
         self.entropy_coef += self.entropy_coef_alpha * (self.entropy_target - average_entropy_loss)
+        self.entropy_coef = max(self.entropy_coef, 0.01)
 
         num_updates = self.ppo_epoch * self.num_mini_batch
 
