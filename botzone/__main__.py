@@ -1,8 +1,8 @@
 # Agent part
-from a2c_ppo_acktr.feature import FeatureAgent
+from src.feature import FeatureAgent
 
 # Model part
-from a2c_ppo_acktr.model import ResnetBase
+from src.model import ResnetBase
 
 # Botzone interaction
 import numpy as np
@@ -11,7 +11,7 @@ import torch
 def obs2response(model, obs):
     obs_tensor = torch.from_numpy(np.expand_dims(obs['observation'], 0)).float()
     mask_tensor = torch.from_numpy(np.expand_dims(obs['action_mask'], 0)).float()
-    _, logits, _ = model(obs_tensor, None, None, mask_tensor)
+    _, logits = model(obs_tensor, mask_tensor)
     action = logits.detach().numpy().flatten().argmax()
     response = agent.action2response(action)
     return response
@@ -19,9 +19,13 @@ def obs2response(model, obs):
 import sys
 
 if __name__ == '__main__':
-    model = ResnetBase(num_inputs=FeatureAgent.OBS_SIZE)
-    data_dir = '/data/new_best_model.pt'
-    model.load_state_dict(torch.load(data_dir, map_location = torch.device('cpu')))
+    model = ResnetBase(num_inputs=FeatureAgent.OBS_SIZE, num_outputs=FeatureAgent.ACT_SIZE)
+    data_dir = '/data/new_best_rl_model.pt'
+    state_dict = torch.load(data_dir, map_location = torch.device('cpu'))
+    if isinstance(state_dict, dict) and 'model_state_dict' in state_dict:
+        model.load_state_dict(state_dict['model_state_dict'])
+    else:
+        model.load_state_dict(state_dict)
     model.train(False)
     input() # 1
     while True:
@@ -50,6 +54,8 @@ if __name__ == '__main__':
                 angang = response[1]
             elif response[0] == 'BuGang':
                 print('BUGANG %s' % response[1])
+            else: # Should not happen, but just in case
+                print('PLAY %s' % request[1])
         elif request[0] == '3':
             p = int(request[1])
             if request[2] == 'DRAW':

@@ -31,12 +31,13 @@ def flatten_multiplayers(x):
     return x.view(num_envs * num_players, *shape)
 
 
-def check_and_process_eval_results(pending_eval_future, model_pool, save_path, args, log_dict, num_updates):
+def check_and_process_eval_results(pending_eval_future, evaluator, model_pool, save_path, args, log_dict, num_updates):
     """
     Check if async evaluation is complete and process results.
     
     Args:
         pending_eval_future: Future object from async evaluation
+        evaluator: Evaluator instance (needed to commit/clear buffer)
         model_pool: ModelPool instance
         save_path: Directory path for saving models
         args: Training arguments
@@ -61,19 +62,26 @@ def check_and_process_eval_results(pending_eval_future, model_pool, save_path, a
         
         # Check if we should add model to pool
         should_add = (
-            eval_elo > max_pool_elo or 
+            # eval_elo > max_pool_elo or 
+            eval_iteration > 0 and 
             eval_iteration % (args.base_model_interval // args.total_steps_per_iteration) == 0
         )
         
         if should_add:
             checkpoint_path = os.path.join(
                 save_path, 
-                f"model_pool_{eval_iteration}_{eval_elo:.0f}.pt"
+                f"eval/temp_{eval_iteration}.pt"
             )
             # The checkpoint was already saved, just add to pool
             if os.path.exists(checkpoint_path):
                 model_id = model_pool.add_model(checkpoint_path, eval_elo)
-                print(f"Added model to pool with ELO {eval_elo:.2f} (pool max: {max_pool_elo:.2f})")
+                print(f"Added model {model_id} to pool with ELO {eval_elo:.2f} (pool max: {max_pool_elo:.2f})")
+                
+                # Commit eval results to match history (convert -1 to model_id)
+                evaluator.commit_eval_to_pool(model_id)
+        else:
+            # Model not added to pool, clear the buffer
+            evaluator.clear_eval_buffer()
         
         # Log model pool statistics (after potentially adding new model)
         log_dict['ModelPool/size'] = len(model_pool.checkpoint_paths)
@@ -97,9 +105,10 @@ def check_and_process_eval_results(pending_eval_future, model_pool, save_path, a
                 save_path, 
                 f"{args.env_name}_{eval_iteration}_{avg_win_rate:.2f}_{avg_reward:.2f}.pt"
             )
-            eval_checkpoint_path = os.path.join(save_path, f'eval_temp_{eval_iteration}.pt')
+            eval_checkpoint_path = os.path.join(save_path, f'eval/temp_{eval_iteration}.pt')
             if os.path.exists(eval_checkpoint_path):
-                os.rename(eval_checkpoint_path, final_checkpoint_path)
+                import shutil
+                shutil.copy2(eval_checkpoint_path, final_checkpoint_path)
         
         return None  # Clear the future
         
@@ -126,8 +135,12 @@ def start_async_evaluation(actor_critic, evaluator, envs, save_path, iteration, 
     Returns:
         tuple: (pending_eval_future, pending_eval_iteration)
     """
+    # Create eval directory if not exists
+    eval_dir = os.path.join(save_path, 'eval')
+    os.makedirs(eval_dir, exist_ok=True)
+    
     # Save current model snapshot for evaluation
-    eval_checkpoint_path = os.path.join(save_path, f'eval_temp_{iteration}.pt')
+    eval_checkpoint_path = os.path.join(save_path, f'eval/temp_{iteration}.pt')
     torch.save(actor_critic.base.state_dict(), eval_checkpoint_path)
     
     # Define async evaluation function
@@ -169,12 +182,13 @@ def start_async_evaluation(actor_critic, evaluator, envs, save_path, iteration, 
     return future, iteration
 
 
-def wait_for_final_evaluation(pending_eval_future, model_pool, save_path, args):
+def wait_for_final_evaluation(pending_eval_future, evaluator, model_pool, save_path, args):
     """
     Wait for the final evaluation to complete and process results.
     
     Args:
         pending_eval_future: Future object from async evaluation
+        evaluator: Evaluator instance (needed to commit/clear buffer)
         model_pool: ModelPool instance
         save_path: Directory path for saving models
         args: Training arguments
@@ -196,18 +210,25 @@ def wait_for_final_evaluation(pending_eval_future, model_pool, save_path, args):
         
         # Check if we should add model to pool
         should_add = (
-            eval_elo > max_pool_elo or 
+            # eval_elo > max_pool_elo or 
+            eval_iteration > 0 and 
             eval_iteration % (args.base_model_interval // args.total_steps_per_iteration) == 0
         )
         
         if should_add:
             checkpoint_path = os.path.join(
                 save_path, 
-                f"model_pool_{eval_iteration}_{eval_elo:.0f}.pt"
+                f"eval/temp_{eval_iteration}.pt"
             )
             if os.path.exists(checkpoint_path):
                 model_id = model_pool.add_model(checkpoint_path, eval_elo)
                 print(f"Added final model to pool with ELO {eval_elo:.2f} (pool max: {max_pool_elo:.2f})")
+                
+                # Commit eval results to match history
+                evaluator.commit_eval_to_pool(model_id)
+        else:
+            # Model not added to pool, clear the buffer
+            evaluator.clear_eval_buffer()
         
         # Log final model pool statistics
         final_log_dict['ModelPool/size'] = len(model_pool.checkpoint_paths)
@@ -228,9 +249,10 @@ def wait_for_final_evaluation(pending_eval_future, model_pool, save_path, args):
                 save_path, 
                 f"{args.env_name}_final_{avg_win_rate:.2f}_{avg_reward:.2f}.pt"
             )
-            eval_checkpoint_path = os.path.join(save_path, f'eval_temp_{eval_iteration}.pt')
+            eval_checkpoint_path = os.path.join(save_path, f'eval/temp_{eval_iteration}.pt')
             if os.path.exists(eval_checkpoint_path):
-                os.rename(eval_checkpoint_path, final_checkpoint_path)
+                import shutil
+                shutil.copy2(eval_checkpoint_path, final_checkpoint_path)
                 
     except Exception as e:
         print(f"Final evaluation failed: {e}")
@@ -309,8 +331,12 @@ def main():
     )
     if args.ckpt_start_path is not None:
         state_dict = torch.load(args.ckpt_start_path)
-        actor_critic.base.load_state_dict(state_dict['model_state_dict'])
-        expert.base.load_state_dict(state_dict['model_state_dict'])
+        if isinstance(state_dict, dict) and 'model_state_dict' in state_dict:
+            actor_critic.base.load_state_dict(state_dict['model_state_dict'])
+            expert.base.load_state_dict(state_dict['model_state_dict'])
+        else:
+            actor_critic.base.load_state_dict(state_dict)
+            expert.base.load_state_dict(state_dict)
     actor_critic.to(sample_device)
     expert.to(sample_device)
     expert.train(False)
@@ -361,7 +387,7 @@ def main():
         
         # Check and process completed evaluation results
         pending_eval_future = check_and_process_eval_results(
-            pending_eval_future, model_pool, save_path, args, log_dict, num_updates
+            pending_eval_future, evaluator, model_pool, save_path, args, log_dict, num_updates
         )
         
         # Rollout phase: collect experience with progress bar
@@ -439,7 +465,7 @@ def main():
         wandb.log(log_dict, step=total_num_steps)
     
     # Wait for final evaluation to complete and process results
-    wait_for_final_evaluation(pending_eval_future, model_pool, save_path, args)
+    wait_for_final_evaluation(pending_eval_future, evaluator, model_pool, save_path, args)
     
     # Shutdown executor
     eval_executor.shutdown(wait=True)

@@ -98,15 +98,17 @@ class Evaluator:
         self.k_factor = k_factor
         self.num_candidate_baselines = num_candidate_baselines
         
-        # Match history: list of dicts with eval vs baseline matchup results
+        # Match history: list of dicts with finalized matchup results
         # Each entry: {
-        #   'eval_model_id': int,
-        #   'baseline_model_id': int,
-        #   'eval_avg_reward': float,
-        #   'baseline_avg_reward': float,
-        #   'num_games': int
+        #   'env_idx': int,
+        #   'model_rewards': {model_id: avg_reward}  # All model_ids are >= 0 (in pool)
         # }
         self.match_history = []
+        
+        # Match history buffer: temporary storage for current eval model's results
+        # Same format as match_history, but model_id = -1 for eval model
+        # Only committed to match_history when eval model is added to pool
+        self.match_history_buffer = []
     
     def fit_from_model(self, model, device):
         self.eval_model = model
@@ -114,7 +116,48 @@ class Evaluator:
         self.eval_model.eval()
         self.eval_elo = self.base_model_pool.get_avg_elo()
     
-    def _compute_elo_from_history(self, max_iterations=10, convergence_threshold=0.1):
+    def commit_eval_to_pool(self, pool_model_id):
+        """
+        Commit the eval model's results from buffer to match history.
+        Convert model_id from -1 to the actual pool index.
+        
+        Args:
+            pool_model_id: The model ID in the pool where eval model was added
+        """
+        num_committed = len(self.match_history_buffer)
+        
+        for match in self.match_history_buffer:
+            model_rewards = match['model_rewards'].copy()
+            
+            # Replace -1 (eval model) with actual pool model_id
+            if -1 in model_rewards:
+                model_rewards[pool_model_id] = model_rewards.pop(-1)
+            
+            # Add to match history
+            self.match_history.append({
+                'env_idx': match['env_idx'],
+                'model_rewards': model_rewards
+            })
+        
+        # Clear buffer after committing
+        self.match_history_buffer = []
+        
+        # Recompute ELO with updated history
+        self.eval_elo = self._compute_elo_from_history()
+        
+        print(f"Committed {num_committed} matches to history (eval model -> pool model {pool_model_id})")
+    
+    def clear_eval_buffer(self):
+        """
+        Clear the eval buffer without committing to history.
+        Called when eval model is not good enough to be added to pool.
+        """
+        num_cleared = len(self.match_history_buffer)
+        self.match_history_buffer = []
+        if num_cleared > 0:
+            print(f"Cleared {num_cleared} buffered matches (eval model not added to pool)")
+    
+    def _compute_elo_from_history(self, max_iterations=10, convergence_threshold=0.01, include_buffer=False):
         """
         Recompute ELO scores from scratch using all match history.
         Updates both eval model and baseline models' ELO scores.
@@ -122,8 +165,15 @@ class Evaluator:
         Args:
             max_iterations: Maximum number of iterations to run
             convergence_threshold: Stop if max ELO change < threshold
+            include_buffer: If True, also include match_history_buffer in computation
+                           (for computing eval model's ELO without committing to history)
         """
-        if not self.match_history:
+        # Combine history and optionally buffer
+        matches_to_process = self.match_history.copy()
+        if include_buffer:
+            matches_to_process.extend(self.match_history_buffer)
+        
+        if not matches_to_process:
             return self.initial_elo
         
         # Initialize ELO scores
@@ -143,7 +193,7 @@ class Evaluator:
             old_elos = elos.copy()
             
             # For each match in history, update ELO for all participating models
-            for match in self.match_history:
+            for match in matches_to_process:
                 model_rewards = match['model_rewards']  # {model_id: avg_reward}
                 
                 # Get all model pairs from this match
@@ -389,7 +439,7 @@ class Evaluator:
         # Close progress bar
         pbar.close()
         
-        # Add matches to history based on collected statistics
+        # Add matches to buffer (not history yet!)
         # For each environment, record average rewards for each model
         for env_idx in range(num_envs):
             # Calculate average reward for each model in this environment
@@ -399,16 +449,16 @@ class Evaluator:
                 if stats['count'] > 0:
                     model_avg_rewards[model_id] = stats['total_reward'] / stats['count']
             
-            # Add this environment's match result to history
+            # Add this environment's match result to buffer (not history!)
             # Only add if we have at least 2 models (eval vs baseline or baseline vs baseline)
             if len(model_avg_rewards) >= 2:
-                self.match_history.append({
+                self.match_history_buffer.append({
                     'env_idx': env_idx,
-                    'model_rewards': model_avg_rewards  # {model_id: avg_reward}
+                    'model_rewards': model_avg_rewards  # {model_id: avg_reward, -1 for eval}
                 })
         
-        # Recompute ELO from all match history
-        self.eval_elo = self._compute_elo_from_history()
+        # Recompute ELO from match history (including buffer for eval model's ELO)
+        self.eval_elo = self._compute_elo_from_history(include_buffer=True)
         
         self.base_model_pool.clear_cache()
         return results, self.eval_elo

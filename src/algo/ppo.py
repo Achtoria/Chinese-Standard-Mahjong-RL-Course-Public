@@ -183,20 +183,23 @@ class PPO():
                 #     self.unfreeze_non_critic_parameters()
                 # if self.iterations >= self.warmup_steps:
                 #     loss += action_loss
+                # if kl_loss is too large, break the training
+                kl_loss_list.append(kl_loss.item())
+                entropy_loss_list.append(dist_entropy.item())
+
+                # if kl_loss > self.kl_target * 10:
+                #     break 
                 loss.backward()
                 nn.utils.clip_grad_norm_(self.actor_critic.parameters(), self.max_grad_norm)
                 self.optimizer.step()
                 self.lr_scheduler.step()
                 self.iterations += 1
                 self.kl_target = self.kl_target_start + (self.kl_target_end - self.kl_target_start) * self.iterations / self.total_steps
-                kl_loss_list.append(kl_loss.item())
-                entropy_loss_list.append(dist_entropy.item())
 
                 value_loss_epoch += value_loss.item()
                 action_loss_epoch += action_loss.item()
                 dist_entropy_epoch += dist_entropy.item()
                 kl_loss_epoch += kl_loss.item()
-
 
         average_kl_loss = np.mean(kl_loss_list)
         if average_kl_loss > self.kl_target * 1.5: 
@@ -205,7 +208,7 @@ class PPO():
             self.kl_coef = max(self.kl_coef / 2, self.kl_coef_lower)
         average_entropy_loss = np.mean(entropy_loss_list)
         self.entropy_coef += self.entropy_coef_alpha * (self.entropy_target - average_entropy_loss)
-        self.entropy_coef = max(self.entropy_coef, 0.01)
+        self.entropy_coef = max(self.entropy_coef, 0.0)
 
         num_updates = self.ppo_epoch * self.num_mini_batch
 
