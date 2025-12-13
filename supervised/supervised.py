@@ -23,8 +23,8 @@ GPU_IDS = [0, 1, 2, 3]  # Specify GPU IDs to use, e.g., [0, 1] for GPU 0 and 1
 # Training hyperparameters
 BATCH_SIZE = 512         # Batch size per GPU, Large batch size is better for supervised learning(Monte Carlo value function approximation)
 EPOCHS_NUM = 20
-VALUE_LOSS_COEF = 0.5
-SMOOTHING = 0.1
+VALUE_LOSS_COEF = 0
+SMOOTHING = 0
 NUM_WORKERS = 16          # Number of data loading workers per GPU
 # ================================================================
 
@@ -34,7 +34,7 @@ def train(model, device, num_gpus=1):
     save_path = os.path.join('checkpoints', start_time)
     os.makedirs(save_path, exist_ok=True)
 
-    trainset = MahjongTensorDataset('supervised/dataset/20251201_190211')
+    trainset = MahjongTensorDataset('supervised/dataset/20251213_004519')
     train_size = int(0.9 * len(trainset))
     valid_size = len(trainset) - train_size 
     (trainset, validset) = random_split(trainset, [train_size, valid_size])
@@ -78,7 +78,20 @@ def train(model, device, num_gpus=1):
                     policy_loss = 0
                 else:
                     assert torch.all(action_mask[~done].gather(1, labels[~done].unsqueeze(1)) == 1), "action_mask[labels] is not all true"
-                    policy_loss = criterion(logits[~done], labels[~done], action_mask[~done]) # skip last step
+                    
+                    # Calculate loss only where there is more than one valid action
+                    valid_actions_count = action_mask[~done].sum(dim=1)
+                    multi_choice_mask = valid_actions_count > 1
+                    
+                    if torch.sum(multi_choice_mask) > 0:
+                        # Only compute loss for samples with >1 valid actions
+                        active_logits = logits[~done][multi_choice_mask]
+                        active_labels = labels[~done][multi_choice_mask]
+                        active_mask = action_mask[~done][multi_choice_mask]
+                        policy_loss = criterion(active_logits, active_labels, active_mask)
+                    else:
+                        policy_loss = torch.tensor(0.0, device=device, requires_grad=True)
+                        
                 value_loss = VALUE_LOSS_COEF * F.mse_loss(value_pred.squeeze(-1), value) # value_pred [B, 1] -> [B]
                 loss = policy_loss + value_loss
                 loss.backward()
@@ -119,7 +132,18 @@ def train(model, device, num_gpus=1):
                     if torch.all(done): 
                         policy_loss = 0
                     else:
-                        policy_loss = criterion(logits[~done], labels[~done], action_mask[~done]) # skip last step
+                        # Calculate loss only where there is more than one valid action
+                        valid_actions_count = action_mask[~done].sum(dim=1)
+                        multi_choice_mask = valid_actions_count > 1
+                        
+                        if torch.sum(multi_choice_mask) > 0:
+                            active_logits = logits[~done][multi_choice_mask]
+                            active_labels = labels[~done][multi_choice_mask]
+                            active_mask = action_mask[~done][multi_choice_mask]
+                            policy_loss = criterion(active_logits, active_labels, active_mask)
+                        else:
+                            policy_loss = torch.tensor(0.0, device=device)
+                            
                     value_loss = VALUE_LOSS_COEF * F.mse_loss(value_pred.squeeze(-1), value) # value_pred [B, 1] -> [B], value)
                     loss = policy_loss + value_loss
                     (Sloss, cnt) = (Sloss + loss.item(), cnt + 1)

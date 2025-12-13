@@ -13,11 +13,14 @@ from datetime import datetime
 import shutil
 from tqdm import tqdm
 import itertools
+import random
+import multiprocessing
 
 DATACHUNK_SIZE = 100000
 
 
 def merge_data(data): 
+    # data is dict {0:[], 1:[], ...}
     return list(itertools.chain.from_iterable(data.values()))
 
 def is_SelfDrawn(scores):
@@ -40,7 +43,8 @@ def parse_match(lines):
         'id': None, 
         'lines': lines,
         'wind': None,
-        'scores': None
+        'scores': None,
+        'fans': []
     }
     
     for line in lines:
@@ -52,25 +56,138 @@ def parse_match(lines):
         elif line.startswith('Score'):
             scores = [int(x) for x in parts[1:]]
             match_data['scores'] = scores
+        elif line.startswith('Fan'):
+            match_data['fans'].append(line)
             
     return match_data
 
-def preprocess(match_lines):
-    """Process a single match from text format"""
-    global data
+def get_all_mappings(match_fans):
+    """
+    Generate ALL valid tile mapping dictionaries based on fans and user rules.
+    Returns a list of mapping dictionaries.
+    """
     
-    # Parse match info
+    has_reversible = any("推不倒" in f for f in match_fans)
+    has_all_green = any("绿一色" in f for f in match_fans)
+    
+    mappings = []
+    
+    # Base Components
+    base_suits = ['W', 'B', 'T']
+    base_dragons = ['J1', 'J2', 'J3']
+    
+    # 1. Suits Permutations
+    if has_reversible:
+        # Reversible: Identity only
+        suit_perms = [tuple(base_suits)]
+    elif has_all_green:
+        # All Green: Swap B/W, Keep T
+        # (W, B, T) -> (W, B, T) and (B, W, T)
+        # T is always index 2.
+        suit_perms = [('W', 'B', 'T'), ('B', 'W', 'T')]
+    else:
+        # Normal: All 6 permutations
+        suit_perms = list(itertools.permutations(base_suits))
+        
+    # 2. Dragons Permutations
+    if has_reversible:
+        # Reversible: Swap J1/J2. J3 fixed.
+        # (J1, J2, J3) -> (J1, J2, J3) and (J2, J1, J3)
+        dragon_perms = [('J1', 'J2', 'J3'), ('J2', 'J1', 'J3')]
+    elif has_all_green:
+        # All Green: Swap J1/J3. J2 fixed.
+        # (J1, J2, J3) -> (J1, J2, J3) and (J3, J2, J1)
+        dragon_perms = [('J1', 'J2', 'J3'), ('J3', 'J2', 'J1')]
+    else:
+        # Normal: All 6 permutations
+        dragon_perms = list(itertools.permutations(base_dragons))
+        
+    # 3. Numbers Permutations (Identity vs Symmetric Swap)
+    if has_reversible or has_all_green:
+        # Identity only
+        number_ops = [False]
+    else:
+        # Normal: Identity (False) and Swap (True)
+        number_ops = [False, True]
+        
+    # Generate Cartesian Product
+    for s_perm in suit_perms:
+        for d_perm in dragon_perms:
+            for swap_nums in number_ops:
+                
+                # Build the map
+                full_map = {}
+                
+                # Suits Map
+                suit_map = {old: new for old, new in zip(base_suits, s_perm)}
+                
+                # Dragons Map
+                dragon_map = {old: new for old, new in zip(base_dragons, d_perm)}
+                
+                # Number Map
+                if swap_nums:
+                    number_map = {i: 10 - i for i in range(1, 10)}
+                else:
+                    number_map = {i: i for i in range(1, 10)}
+                    
+                # Build full tile map string -> string
+                
+                # Map suited tiles
+                for suit_char in base_suits:
+                    for num in range(1, 10):
+                        old_tile = f"{suit_char}{num}"
+                        
+                        new_suit = suit_map[suit_char]
+                        new_num = number_map[num]
+                        new_tile = f"{new_suit}{new_num}"
+                        
+                        full_map[old_tile] = new_tile
+                        
+                # Map dragons
+                for d in base_dragons:
+                    full_map[d] = dragon_map[d]
+                    
+                # Map winds (F1-F4) - identity
+                for i in range(1, 5):
+                    w = f"F{i}"
+                    full_map[w] = w
+                    
+                mappings.append(full_map)
+                
+    return mappings
+
+def apply_mapping(line, tile_map):
+    """Apply tile mapping to a line string"""
+    parts = line.split()
+    new_parts = []
+    
+    for part in parts:
+        # Check if part is a valid tile
+        if part in tile_map:
+            new_parts.append(tile_map[part])
+        else:
+            new_parts.append(part)
+            
+    return " ".join(new_parts)
+
+def process_match_logic_worker(match_lines, tile_map=None):
+    """
+    Worker version of process_match_logic.
+    Returns a list of transitions instead of modifying global data.
+    """
+    local_data = {j: [] for j in range(4)}
+    
     match_data = parse_match(match_lines)
     match_id = match_data['id']
     
     # Filter out matches with low scores or invalid data
     if match_data['scores'] is None or max(match_data['scores']) < 32:
-        return
+        return []
     reward = normalize_reward(match_data['scores'])
     
     # Initialize round wind
     if match_data['wind'] is None:
-        return
+        return []
     
     # Initialize agents with seat wind
     agents = [FeatureAgent(j) for j in range(4)] 
@@ -82,18 +199,14 @@ def preprocess(match_lines):
     match_len = len(match_lines)
     while i < match_len:
         line = match_lines[i].strip()
+        
+        # Apply mapping if needed
+        if tile_map:
+            line = apply_mapping(line, tile_map)
+            
         parts = line.split()
         
         if "Huang" in parts or "Hu" in parts:
-            # for j in range(4): 
-            #     obs = agents[j].request2obs(line)
-            #     data[j].append({
-            #         'observation': obs['observation'],
-            #         'action_mask': obs['action_mask'],
-            #         'action': 0,
-            #         'value': reward[j], 
-            #         'done': True, 
-            #     })
             break 
         # Skip irrelevant lines (headers, scores, etc.)    
         if not line or any(line.startswith(k) for k in ['Match', 'Wind', 'Fan', 'Score']):
@@ -107,7 +220,7 @@ def preprocess(match_lines):
         
         # --- Deal (Initial Hand) ---
         if action_type == 'Deal':
-            tiles = parts[3:]
+            tiles = parts[3:] 
             agents[player_id].request2obs('Deal ' + ' '.join(tiles))
         # --- Draw (Player draws a tile) ---
         elif action_type == 'Draw':
@@ -122,6 +235,8 @@ def preprocess(match_lines):
             response = None
             if i + 1 < match_len:
                 next_line = match_lines[i + 1].strip()
+                if tile_map: next_line = apply_mapping(next_line, tile_map)
+                
                 next_parts = next_line.split()
                 # Ensure the next line belongs to the same player
                 if len(next_parts) >= 3 and next_parts[0] == 'Player' and int(next_parts[1]) == player_id:
@@ -149,7 +264,7 @@ def preprocess(match_lines):
             assert response is not None, f"[Match {match_id}] No response for draw: {line}"
             action = agents[player_id].response2action(response)
             assert obs['action_mask'][action] == 1, f"[Match {match_id}] Invalid action: {response} after draw {line}"
-            data[player_id].append({
+            local_data[player_id].append({
                 'observation': obs['observation'],
                 'action_mask': obs['action_mask'],
                 'action': action, 
@@ -165,6 +280,8 @@ def preprocess(match_lines):
             
             if i + 1 < match_len and not match_lines[i + 1].strip().startswith('Huang'):
                 next_line = match_lines[i + 1].strip()
+                if tile_map: next_line = apply_mapping(next_line, tile_map)
+                
                 next_parts = next_line.split()
                 
                 # Only parse if next line starts with 'Player' (excludes Huang/Score)
@@ -220,7 +337,7 @@ def preprocess(match_lines):
 
                     action = agents[j].response2action(action_str)
                     assert obs['action_mask'][action] == 1, f"[Match {match_id}] Invalid action: {action} after {action_type} {tile} {line}"
-                    data[j].append({
+                    local_data[j].append({
                         'observation': obs['observation'],
                         'action_mask': obs['action_mask'],
                         'action': action, 
@@ -245,6 +362,8 @@ def preprocess(match_lines):
             if action_type in ['Chi', 'Peng']:
                 if i + 1 < match_len:
                     next_line = match_lines[i + 1].strip()
+                    if tile_map: next_line = apply_mapping(next_line, tile_map)
+                    
                     next_parts = next_line.split()
                     assert len(next_parts) >= 4, f"[Match {match_id}] Invalid next line: {next_line} after {action_type} {tile_info} {line}"
                     assert next_parts[0] == 'Player', f"[Match {match_id}] Invalid next line: {next_line} after {action_type} {tile_info} {line}"
@@ -255,7 +374,7 @@ def preprocess(match_lines):
                     # Get decision for the tile to play after Chi/Peng
                     action = agents[player_id].response2action(f"Play {play_tile}")
                     assert obs[player_id]['action_mask'][action] == 1, f"[Match {match_id}] Invalid action: {action} after {action_type} {tile_info} {line}"
-                    data[player_id].append({
+                    local_data[player_id].append({
                         'observation': obs[player_id]['observation'],
                         'action_mask': obs[player_id]['action_mask'],
                         'action': action, 
@@ -281,6 +400,8 @@ def preprocess(match_lines):
                 # Check for Robbing the Kong (Hu)
                 if j != player_id and i + 1 < match_len:
                     next_line = match_lines[i + 1].strip()
+                    if tile_map: next_line = apply_mapping(next_line, tile_map)
+                    
                     next_parts = next_line.split()
                     
                     assert len(next_parts) >= 4, f"[Match {match_id}] Invalid next line: {next_line} after BuGang {tile} {line}"
@@ -290,32 +411,50 @@ def preprocess(match_lines):
                     else: 
                         action = agents[j].response2action("Pass")
                     assert obs['action_mask'][action] == 1, f"[Match {match_id}] Invalid action: {action} after BuGang {tile} {line}"
-                    data[j].append({
+                    local_data[j].append({
                         'observation': obs['observation'],
                         'action_mask': obs['action_mask'],
                         'action': action, 
                         'value': reward[j], 
                         'done': False, 
                     })
-                # Note: Implicit Pass for Robbing Kong could be handled here similar to Play,
-                # but it's rare and often explicitly Ignored in logs, so skipped for simplicity.
         else:
             assert False, f"[Match {match_id}] Invalid action type: {action_type}"
 
         i += 1
+        
+    # Flatten local data for this match
+    return merge_data(local_data)
 
+def process_single_match(match_lines):
+    """
+    Process a single match (and all augmented versions).
+    Executed in a worker process.
+    """
+    try:
+        # Parse match initially to check fans
+        match_data = parse_match(match_lines)
+        
+        # Get all 72 mappings (or fewer for special fans)
+        all_mappings = get_all_mappings(match_data['fans'])
+        
+        all_transitions = []
+        # Process each mapping
+        for tile_map in all_mappings:
+            transitions = process_match_logic_worker(match_lines, tile_map=tile_map)
+            all_transitions.extend(transitions)
+            
+        return all_transitions
+    except Exception as e:
+        # Catch exceptions to prevent crashing the pool
+        print(f"Error processing match: {e}")
+        return []
 
-def load_file(path):
-    """Load and process matches from text file"""
-    global data, id, total_transitions, dataset_dir
-    
-    # Extract filename from path for display
-    filename = os.path.basename(path)
-    
+def get_matches_from_file(path):
+    """Load matches from text file into a list"""
     with open(path, "r", encoding="utf-8") as f:
         lines = f.readlines()
     
-    # Split into matches
     matches = []
     current_match = []
     
@@ -328,31 +467,29 @@ def load_file(path):
         elif line:
             current_match.append(line)
     
-    # Add last match
     if current_match:
         matches.append(current_match)
-    
-    # Process each match with progress bar
-    with tqdm(matches, desc=f"Processing {filename}", leave=False) as pbar:
-        for match_lines in pbar:
-            preprocess(match_lines)
-            data_transitions = sum(len(data_) for data_ in data.values())
-            pbar.set_postfix(num_transitions=total_transitions+data_transitions)
-            if data_transitions > DATACHUNK_SIZE:
-                merged_data = merge_data(data)
-                with h5py.File(os.path.join(dataset_dir, f'dataset_{id}.h5'), 'w') as f:
-                    for key in merged_data[0].keys() : 
-                        data_arr = np.stack([np.array(transition[key]) for transition in merged_data])
-                        if key == 'value':
-                            f.create_dataset(key, data = data_arr.astype(np.float32), dtype='float32')
-                        else:
-                            f.create_dataset(key, data = data_arr.astype(np.uint8), dtype='uint8')
-                    id += 1
-                    data = {id: [] for id in range(4)}
-                total_transitions += data_transitions
+        
+    return matches
 
+def save_chunk(transitions, dataset_dir, file_id):
+    """Save a chunk of transitions to h5"""
+    if not transitions:
+        return
+        
+    filepath = os.path.join(dataset_dir, f'dataset_{file_id}.h5')
+    with h5py.File(filepath, 'w') as f:
+        for key in transitions[0].keys(): 
+            data_arr = np.stack([np.array(t[key]) for t in transitions])
+            if key == 'value':
+                f.create_dataset(key, data = data_arr.astype(np.float32), dtype='float32')
+            else:
+                f.create_dataset(key, data = data_arr.astype(np.uint8), dtype='uint8')
+    # print(f"Saved chunk {file_id} with {len(transitions)} transitions")
 
 if __name__ == '__main__':
+    # Set start method to spawn to ensure clean environment for workers (optional but good for some libs)
+    # multiprocessing.set_start_method('spawn') 
     
     # Create dataset directory with timestamp
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -367,28 +504,57 @@ if __name__ == '__main__':
     else:
         print(f"Warning: {feature_agent_src} not found, skipping copy")
     
-    data = {id: [] for id in range(4)}
     data_path = './supervised/data/ijcai_dataset/raw/'
-    id = 0
-    total_transitions = 0
+    
+    # 1. Collect all matches first
+    print("Collecting matches from files...")
+    all_matches = []
     for root, dirs, files in os.walk(data_path):
         for file in files:
             file_path = os.path.join(root, file)
-            if os.path.isfile(file_path) : 
-                load_file(file_path)
-                
-    merged_data = merge_data(data)
-    # Save remaining data
-    if len(merged_data) > 0:
-        with h5py.File(os.path.join(dataset_dir, f'dataset_{id}.h5'), 'w') as f:
-            for key in merged_data[0].keys() : 
-                data_arr = np.stack([np.array(transition[key]) for transition in merged_data])
-                if key == 'value':
-                    f.create_dataset(key, data = data_arr.astype(np.float32), dtype='float32')
-                else:
-                    f.create_dataset(key, data = data_arr.astype(np.uint8), dtype='uint8')
-        print(f"Final dataset saved: {len(merged_data)} transitions")
+            if os.path.isfile(file_path): 
+                matches = get_matches_from_file(file_path)
+                all_matches.extend(matches)
     
+    print(f"Total matches found: {len(all_matches)}")
+    
+    # 2. Process in parallel
+    num_processes = max(1, multiprocessing.cpu_count() - 2) # Leave some cores for system
+    print(f"Starting processing with {num_processes} processes...")
+    
+    id = 0
+    total_transitions = 0
+    buffer = []
+    
+    with multiprocessing.Pool(processes=num_processes) as pool:
+        # Use imap_unordered for better performance as order doesn't matter
+        # Chunksize > 1 reduces IPC overhead
+        iterator = pool.imap_unordered(process_single_match, all_matches, chunksize=4)
+        
+        with tqdm(total=len(all_matches), desc="Processing Matches") as pbar:
+            for match_transitions in iterator:
+                buffer.extend(match_transitions)
+                
+                if len(buffer) >= DATACHUNK_SIZE:
+                    # Extract chunk
+                    chunk = buffer[:DATACHUNK_SIZE]
+                    buffer = buffer[DATACHUNK_SIZE:]
+                    
+                    # Save chunk
+                    save_chunk(chunk, dataset_dir, id)
+                    
+                    total_transitions += len(chunk)
+                    id += 1
+                
+                pbar.update(1)
+                pbar.set_postfix(saved_transitions=total_transitions, buffer_size=len(buffer))
+    
+    # Save remaining buffer
+    if buffer:
+        save_chunk(buffer, dataset_dir, id)
+        total_transitions += len(buffer)
+        id += 1
+        
     print(f"\nDataset saved to {dataset_dir}")
-    print(f"Total number of dataset files: {id + 1}")
-
+    print(f"Total files: {id}")
+    print(f"Total transitions: {total_transitions}")
