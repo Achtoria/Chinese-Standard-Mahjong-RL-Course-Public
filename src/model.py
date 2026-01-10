@@ -3,9 +3,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from src.distributions import Bernoulli, DiagGaussian
 from torch.distributions import Categorical
-from src.utils import init
 
 
 class Flatten(nn.Module):
@@ -164,13 +162,13 @@ class ResnetBase(nn.Module):
 
         # Output Convolution / Feature Aggregation
         self.conv_out = nn.Sequential(
-             nn.Conv2d(256, 128, 1, bias=False),
-             nn.LayerNorm((128, 4, 9)),
-             Mish(),
-             nn.Conv2d(128, 64, 1, bias=False),
-             nn.LayerNorm((64, 4, 9)),
-             Mish(),
-             nn.Flatten()
+            nn.Conv2d(256, 128, 1, bias=False),
+            nn.LayerNorm((128, 4, 9)),
+            Mish(),
+            nn.Conv2d(128, 64, 1, bias=False),
+            nn.LayerNorm((64, 4, 9)),
+            Mish(),
+            nn.Flatten()
         )
         
         # Policy Head

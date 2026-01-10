@@ -60,55 +60,128 @@ class Policy(nn.Module):
         return value, action_log_probs.unsqueeze(-1), actor_logits, dist_entropy
 
 
-class ResBlock(nn.Module):
-    ''' residual block'''
-    def __init__(self, in_channel, out_channel, H, W, stride = 1):
+class Mish(nn.Module):
+    def __init__(self):
         super().__init__()
-        self.conv1 = nn.Conv2d(in_channel, out_channel, kernel_size = 3, padding = 1, stride = stride)
-        self.conv2 = nn.Conv2d(out_channel, out_channel, kernel_size = 3, padding = 1)
-        self.ln1 = nn.LayerNorm((out_channel, H, W))
-        self.ln2 = nn.LayerNorm((out_channel, H, W))
-        # 2. if in_channel != out_channel or stride != 1, define 1x1 convolution layer to change the channel or size. 
-        if in_channel != out_channel or stride != 1 : 
-            self.conv3 = nn.Conv2d(in_channel, out_channel, kernel_size = 3, padding = 1, stride = stride)
-        else : 
-            self.conv3 = None 
 
-    def forward(self, x: torch.Tensor):
-        y = F.relu(self.ln1(self.conv1(x)))
-        y = self.ln2(self.conv2(y))
-        if self.conv3 : 
-            x = self.conv3(x)
-        y += x
-        y = F.relu(y)
-        return y
+    def forward(self, x):
+        return x * torch.tanh(F.softplus(x))
+
+
+class ChannelAttention(nn.Module):
+    """
+    Channel Attention Module as seen in Mortal.
+    Uses both Average Pooling and Max Pooling.
+    """
+    def __init__(self, channels, ratio=16):
+        super().__init__()
+        self.shared_mlp = nn.Sequential(
+            nn.Linear(channels, channels // ratio, bias=False),
+            nn.ReLU(inplace=True),
+            nn.Linear(channels // ratio, channels, bias=False),
+        )
+
+    def forward(self, x):
+        # x: (B, C, H, W) for 2D or (B, C, L) for 1D
+        # We assume 2D input (B, C, 4, 9) here, so we pool over spatial dims (-1, -2)
+        
+        # Global Average Pooling
+        avg_out = self.shared_mlp(x.mean(dim=(2, 3)))
+        # Global Max Pooling
+        max_out = self.shared_mlp(x.amax(dim=(2, 3)))
+        
+        weight = (avg_out + max_out).sigmoid()
+        # Reshape for broadcasting: (B, C, 1, 1)
+        weight = weight.unsqueeze(-1).unsqueeze(-1)
+        
+        return x * weight
+
+
+class ResBlock(nn.Module):
+    ''' Residual block with Mortal-style improvements (Mish, Enhanced SE) '''
+    def __init__(self, in_channel, out_channel, H, W, stride=1, use_se=True):
+        super().__init__()
+        
+        # Main path
+        self.conv1 = nn.Conv2d(in_channel, out_channel, kernel_size=3, padding=1, stride=stride, bias=False)
+        self.bn1 = nn.LayerNorm((out_channel, H, W)) # Using LayerNorm as in original code, but Mortal uses BatchNorm. 
+                                                     # Keeping LayerNorm for compatibility with small batches or preference.
+        self.actv = Mish() # Using Mish instead of ReLU
+        
+        self.conv2 = nn.Conv2d(out_channel, out_channel, kernel_size=3, padding=1, bias=False)
+        self.bn2 = nn.LayerNorm((out_channel, H, W))
+        
+        self.use_se = use_se
+        if self.use_se:
+            self.ca = ChannelAttention(out_channel)
+        
+        # Shortcut path
+        if in_channel != out_channel or stride != 1:
+            self.conv3 = nn.Conv2d(in_channel, out_channel, kernel_size=3, padding=1, stride=stride, bias=False)
+        else:
+            self.conv3 = None
+
+    def forward(self, x):
+        identity = x
+        if self.conv3:
+            identity = self.conv3(x)
+
+        out = self.conv1(x)
+        out = self.bn1(out)
+        out = self.actv(out)
+
+        out = self.conv2(out)
+        out = self.bn2(out)
+        
+        if self.use_se:
+            out = self.ca(out)
+
+        out += identity
+        out = self.actv(out)
+        return out
 
 
 class ResnetBase(nn.Module):
-    def __init__(self, num_inputs, num_outputs, hidden_size=512):
+    def __init__(self, num_inputs, num_outputs, hidden_size=512, num_blocks=20):
         super(ResnetBase, self).__init__()
 
-        self._convs = nn.Sequential(
-            nn.Conv2d(num_inputs, 256, 1, bias=False),
-            *(ResBlock(256, 256, 4, 9) for i in range(18)),
-            nn.LayerNorm((256, 4, 9)), 
-            nn.ReLU(),
+        # Initial Convolution
+        self.conv_in = nn.Sequential(
+            nn.Conv2d(num_inputs, 256, kernel_size=3, padding=1, bias=False),
+            nn.LayerNorm((256, 4, 9)),
+            Mish()
+        )
+        
+        # Residual Blocks
+        # Mortal uses ResNet-50 style or deeper. Here we use a stack of BasicBlocks.
+        # Increased depth slightly to 20 blocks.
+        blocks = []
+        for _ in range(num_blocks):
+            blocks.append(ResBlock(256, 256, 4, 9, use_se=True))
+        self.blocks = nn.Sequential(*blocks)
+
+        # Output Convolution / Feature Aggregation
+        self.conv_out = nn.Sequential(
             nn.Conv2d(256, 128, 1, bias=False),
-            nn.LayerNorm((128, 4, 9)), 
-            nn.ReLU(),
+            nn.LayerNorm((128, 4, 9)),
+            Mish(),
             nn.Conv2d(128, 64, 1, bias=False),
-            nn.LayerNorm((64, 4, 9)), 
-            nn.ReLU(),
+            nn.LayerNorm((64, 4, 9)),
+            Mish(),
             nn.Flatten()
         )
-        self._logits = nn.Sequential(
-            nn.Linear(64 * 4 * 9, 512),
-            nn.ReLU(),
-            nn.Linear(512, num_outputs)
+        
+        # Policy Head
+        self.policy_head = nn.Sequential(
+            nn.Linear(64 * 4 * 9, 1024), # Increased width
+            Mish(),
+            nn.Linear(1024, num_outputs)
         )
-        self._value_branch = nn.Sequential(
+        
+        # Value Head
+        self.value_head = nn.Sequential(
             nn.Linear(64 * 4 * 9, 512),
-            nn.ReLU(),
+            Mish(),
             nn.Linear(512, 1)
         )
 
@@ -116,22 +189,26 @@ class ResnetBase(nn.Module):
 
     @property
     def backbone_parameters(self):
-        return self._convs.parameters()
+        return list(self.conv_in.parameters()) + list(self.blocks.parameters()) + list(self.conv_out.parameters())
     
     @property
     def actor_head_parameters(self):
-        return self._logits.parameters()
+        return self.policy_head.parameters()
     
     @property
     def critic_head_parameters(self):
-        return self._value_branch.parameters()
+        return self.value_head.parameters()
 
     def forward(self, inputs, action_mask):
         inputs = inputs.float()
-        x = self._convs(inputs)
+        x = self.conv_in(inputs)
+        x = self.blocks(x)
+        features = self.conv_out(x)
 
-        action_logits = self._logits(x)
-        values = self._value_branch(x)
+        action_logits = self.policy_head(features)
+        values = self.value_head(features)
+        
         action_mask = action_mask.float()
         inf_mask = torch.clamp(torch.log(action_mask), -1e38, 1e38)
+        
         return values, action_logits + inf_mask
