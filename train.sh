@@ -7,4 +7,4 @@ python main_selfplay.py --num-processes 200 --num-mini-batch 4 --sample-device c
   --temperature-start 1.35 --temperature-decay-steps 4000 \
   --base-model-interval 250000000 --eval-device cuda:7 --eval-episodes 40000 \
   --save-interval 50000000 \
-  --ckpt-start-path /home/user/projects/Chinese_Standard_Mahjong/results/best/2025-12-07-17-40-15/eval/temp_1200.pt \
+  --ckpt-start-path checkpoints/supervised_model.pt \
